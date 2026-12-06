@@ -9,12 +9,12 @@
 1. [프로젝트 개요](#프로젝트-개요)
 2. [기술 스택](#기술-스택)
 3. [시스템 아키텍처](#시스템-아키텍처)
-4. [디렉터리 구조](#디렉터리-구조)
-5. [주요 기능](#주요-기능)
+4. [설치 및 실행](#설치-및-실행)
+5. [디렉터리 구조](#디렉터리-구조)
 6. [데이터 흐름](#데이터-흐름)
-7. [WebSocket 채널](#websocket-채널)
-8. [API 엔드포인트](#api-엔드포인트)
-9. [설치 및 실행](#설치-및-실행)
+7. [주요 기능](#주요-기능)
+8. [WebSocket 채널](#websocket-채널)
+9. [API 엔드포인트](#api-엔드포인트)
 10. [테스트](#테스트)
 11. [환경 설정](#환경-설정)
 12. [앱별 설명](#앱별-설명)
@@ -128,367 +128,6 @@ flowchart TB
     PG -.-> PROM
     PROM --> AM
     PROM --> GF
-```
-
----
-
-## 디렉터리 구조
-
-프로젝트 전체 디렉터리 구조는 [docs/directory-structure.md](./docs/directory-structure.md)에서 확인할 수 있습니다.
-
----
-
-## 주요 기능
-
-### 1. 실시간 가스 센서 모니터링
-
-- 9종 가스 (CO, H₂S, CO₂, O₂, NO₂, SO₂, O₃, NH₃, VOC) 60초 주기 수신
-- 임계값 초과 시 자동 알람 생성 (`ThresholdPolicy`(DB) 우선, 없으면 `DEFAULT_THRESHOLDS` 폴백)
-- O₂는 역방향 판단 (낮을수록 위험: 16% 미만 → 위험, 16~18% → 경고, 23.5% 초과 → 경고·기준 미정 임시 처리)
-
-| 가스 | 경고 임계값 | 위험 임계값 |
-|---|---|---|
-| CO | 25 ppm | 200 ppm |
-| H₂S | 10 ppm | 15 ppm |
-| CO₂ | 1,000 ppm | 5,000 ppm |
-| O₂ | 16~18% 또는 23.5% 초과 | < 16% |
-
-### 2. 전력 채널 모니터링
-
-- 32개 채널 (PWR-001 16채널 / PWR-002 8채널 / PWR-003 8채널) 실시간 전류·전압·전력 수신
-- 정격 대비 부하율로 위험 판단: 75% 이상 → 위험, 50~75% → 경고
-- 통신 오류(-1) 및 OFF 상태 자동 감지
-
-### 3. 작업자 위치 추적 + 지오펜스
-
-- 5명 작업자 위치 60초 주기 업데이트 (±2m 상태 기반 이동)
-- 지오펜스 판단:
-  - **원형:** 거리 공식으로 내부 판단
-  - **다각형:** 레이 캐스팅 알고리즘
-  - 우선순위: 위험(danger) > 경고(warning) > 안전(safe)
-- 오프듀티 작업자는 지오펜스 판단 생략
-
-### 4. 자동 지오펜스 생성
-
-- 가스 임계값 초과 시 해당 센서 주변에 원형 위험 구역 자동 생성
-  - 위험 수준: 반경 5.0m
-  - 경고 수준: 반경 3.0m
-- 가스 정상화 시 자동 비활성화
-- 이름 형식: `[자동] {센서명}`
-
-### 5. 알람 이벤트 관리
-
-알람 규칙 타입 5종:
-
-| RuleType | 설명 |
-|---|---|
-| `threshold` | 임계값 초과 |
-| `missing` | 데이터 누락 (1분 주기 감지) |
-| `power` | 전력 이상 |
-| `ai` | Isolation Forest 이상 탐지 |
-| `forecast` | ARIMA 예측 경보 |
-
-- 이벤트 상태 라이프사이클: `open → acknowledged → closed`
-- **중복 방지:** 동일 디바이스 5분 이내 열린 이벤트 존재 시 신규 생성 안 함
-- 이력 추적: 상태 변경마다 `EventHistory` 기록
-
-### 6. AI 이상 탐지 · 예측 경보
-
-- **Isolation Forest:** 가스 센서 9채널의 다변량 이상값 실시간 탐지 (전력 IF는 현재 비활성 — Phase D 결정)
-- **ARIMA:** 가스·전력 시계열 기반 단기 예측 → 임계 도달 예상 시 예측 경보 발생 (forecast 전용 큐)
-- **Z-Score / 슬라이딩 윈도우 / Change Point Detection:** 보조 이상 징후 판단
-- AI 탐지 결과는 `AlarmEvent`(`severity: anomaly / predictive_warning`)로 생성
-
-### 7. Celery 비동기 처리
-
-| 태스크 | 큐 | 주기 |
-|---|---|---|
-| 가스 데이터 인제스트 (`ingest_gas_task`) | default | FastAPI 발행 (60초) |
-| 알람 이벤트 발송 (Slack / Discord / WebSocket) | default | 이벤트 트리거 시 |
-| AI ARIMA 예측 (가스 / 전력) | forecast | 데이터 수신 시 |
-| 누락 장비 감지 | default | 60초 |
-| 시설 이벤트 처리 (IndexGrid 재생성·캐시 무효화) | events | Floor/FloorGrid 변경 시 |
-| 데이터 보존 정책 실행 | default | 매일 03:00 |
-
-### 8. 알림 발송 (Slack / Discord)
-
-- `AlarmPolicy` + `NotificationTemplate`으로 채널별 메시지 포맷 관리
-- `AlarmSendHistory`에 발송 결과(성공/실패/지연) 기록
-- 폴백 템플릿 내장 → DB 레코드 없어도 동작
-
-### 9. 관제 대시보드
-
-- WebSocket 수신으로 새로고침 없이 차트 실시간 갱신
-- Leaflet 지도: 공장 도면 기반 커스텀 CRS (픽셀↔미터 직접 매핑)
-- 레이어 분리: 작업자 / 장비 / 가스센서 / 전력장치 / 지오펜스 / 그리드
-
-### 10. Prometheus + Grafana 모니터링
-
-- Django / FastAPI 요청 메트릭 (`django-prometheus`, `prometheus-fastapi-instrumentator`)
-- Redis 큐 적체 메트릭 (`redis-exporter`)
-- PostgreSQL 메트릭 (`postgres-exporter`)
-- 커스텀 메트릭: 알람 이벤트 건수, AI 예측 처리 시간, Celery 태스크 완료 건수
-- Celery worker 메트릭: 단명 worker 프로세스라 직접 스크랩 대신 태스크 완료 시 **Pushgateway**로 push (`PUSHGATEWAY_URL` 설정 시 동작 — 현재 K8s 환경에만 배포)
-- Alertmanager를 통한 임계 알림 라우팅 (시스템 장애 → Discord)
-
----
-
-## 데이터 흐름
-
-### ① 서비스 단위
-
-```mermaid
-flowchart LR
-    FA["FastAPI :8001<br/>센서 시뮬레이터"]
-
-    subgraph DJP["Django :8000 (Daphne)"]
-        API["수신 API<br/>전력 · 위치 · 노드"]
-        WS["WebSocket"]
-    end
-
-    R[("Redis<br/>큐 3개 + Channel Layer")]
-    CW["Celery 워커<br/>default · forecast · events"]
-    PG[("PostgreSQL")]
-    UI["관제 대시보드"]
-    NT["Slack · Discord"]
-
-    FA -->|"가스 (큐)"| R
-    FA -->|"전력 · 위치 (HTTP)"| API
-    API -->|"작업 등록"| R
-    R <-->|"작업 처리 · 결과 발행"| CW
-    API --> PG
-    CW --> PG
-    R -->|"Channel Layer"| WS
-    WS --> UI
-    CW --> NT
-```
-
-### ② Celery 큐 구조
-
-```mermaid
-flowchart LR
-    subgraph PR["작업을 넣는 쪽 (Producer)"]
-        FA["FastAPI<br/>가스 데이터"]
-        DJ["Django<br/>전력 수신 · 시설 변경 signal"]
-        BT["Celery Beat<br/>주기 작업"]
-    end
-
-    subgraph RD["Redis 브로커"]
-        QD[["celery 큐 (default)"]]
-        QF[["forecast 큐"]]
-        QE[["events 큐"]]
-    end
-
-    subgraph WK["작업을 처리하는 쪽 (Celery 워커)"]
-        WD["default 워커<br/>ingest_gas_task (임계값 · IF)<br/>└ forecast 큐로 ARIMA 위임<br/>send_all_notifications<br/>→ WebSocket · Slack · Discord<br/>check_missing_devices<br/>run_data_retention · stale 정리"]
-        WF["forecast 워커 · 동시성 1<br/>forecast_gas_task<br/>forecast_power_task<br/>(ARIMA)"]
-        WE["events 워커 · 동시성 1<br/>handle_floor_grid_changed<br/>handle_floor_dimensions_changed"]
-    end
-
-    FA -->|"send_task"| QD
-    BT -->|"1분 · 30초 · 매일 03:00"| QD
-    DJ -->|"forecast_power_task.delay"| QF
-    DJ -->|"signal → on_commit .delay"| QE
-    QD --> WD
-    QF --> WF
-    QE --> WE
-```
-
-### ③ 시퀀스: 가스 처리
-
-파란 구간은 동기 처리, 주황 구간은 비동기 처리입니다.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant FA as FastAPI
-    participant Q as Redis 큐
-    participant WD as Celery default 워커
-    participant DB as PostgreSQL
-    participant WF as Celery forecast 워커
-    participant CL as Redis Channel Layer
-    participant UI as 대시보드
-
-    FA-)Q: send_task(ingest_gas_task) [celery 큐]
-    Note over FA: 큐에 넣고 바로 반환 (비동기)
-    Q-)WD: 작업 전달
-
-    rect rgb(235, 245, 255)
-    Note over WD: process_gas_ingest — 동기 처리 구간
-    WD->>DB: GasReading 저장
-    WD->>WD: 임계값 판단 · Z-Score · Change Point
-    WD->>WD: Isolation Forest (현재 시점 9채널)
-    WD->>DB: 이상 시 AlarmEvent 생성
-    end
-
-    WD-)Q: forecast_gas_task.delay() [forecast 큐]
-    WD-)CL: group_send(sensor)
-    CL-)UI: WebSocket 실시간 갱신
-
-    rect rgb(255, 243, 230)
-    Note over WF: 별도 워커 — 비동기 처리 구간
-    Q-)WF: 작업 전달
-    WF->>WF: ARIMA 미래 예측
-    WF->>DB: ForecastSnapshot upsert
-    WF->>DB: 임계 도달 예상 시 예측 AlarmEvent
-    end
-```
-
-### ④ 시퀀스: 전력 처리
-
-Django가 HTTP 요청 안에서 동기로 처리하고, ARIMA만 큐로 넘깁니다.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant FA as FastAPI
-    participant DJ as Django
-    participant DB as PostgreSQL
-    participant Q as Redis 큐
-    participant WF as Celery forecast 워커
-
-    FA->>+DJ: HTTP POST /monitoring/api/power-readings/
-
-    rect rgb(235, 245, 255)
-    Note over DJ: process_power_ingest — HTTP 요청 안에서 동기 처리
-    DJ->>DB: PowerReading 저장
-    DJ->>DJ: 부하율 임계값 판단
-    DJ->>DJ: Isolation Forest (전력 채널)
-    DJ->>DB: 이상 시 AlarmEvent 생성
-    end
-
-    DJ-)Q: forecast_power_task.delay() [forecast 큐]
-    DJ-->>-FA: 200 OK
-
-    rect rgb(255, 243, 230)
-    Q-)WF: 작업 전달
-    WF->>WF: ARIMA 미래 예측
-    WF->>DB: ForecastSnapshot upsert / 예측 AlarmEvent
-    end
-```
-
-### ⑤ 시퀀스: 알림 발송
-
-채널마다 별도 태스크로 나눠서 하나가 실패해도 나머지는 발송됩니다.
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant SV as AlarmEvent 생성 지점<br/>(Django 또는 Celery 워커)
-    participant Q as Redis 큐
-    participant WD as Celery default 워커
-    participant UI as 대시보드
-    participant EX as Slack · Discord
-
-    SV->>SV: OPEN 이벤트 조회 (5분 중복 방지)
-    SV-)Q: send_all_notifications.delay()
-    Q-)WD: 작업 전달
-    par 채널별 독립 태스크
-        WD-)Q: push_websocket_alert.delay()
-        Q-)WD: 실행
-        WD-)UI: 알람 팝업 (ws/alerts)
-    and
-        WD-)Q: send_slack_notification.delay()
-        Q-)WD: 실행 (실패 시 재시도 3회)
-        WD->>EX: Webhook
-    and
-        WD-)Q: send_discord_notification.delay()
-        Q-)WD: 실행 (실패 시 재시도 3회)
-        WD->>EX: Webhook
-    end
-```
-
----
-
-## WebSocket 채널
-
-층(floor) 단위 채널 3개와 전역 알람 채널 1개로 분리됩니다.
-
-| 채널 그룹 | URL 패턴 | 전달 데이터 |
-|---|---|---|
-| `floor_{id}_sensor` | `ws/floor/<floor_id>/sensor/` | 가스·전력 수치, 위험 수준 |
-| `floor_{id}_worker` | `ws/floor/<floor_id>/worker/` | 작업자 위치, 안전 상태 |
-| `floor_{id}_geofence` | `ws/floor/<floor_id>/geofence/` | 지오펜스 생성·변경·삭제 |
-| `alerts` / `system_alerts` | `ws/alerts/` | 전역 알람 팝업 (system_alerts는 관리자 전용) |
-
----
-
-## API 엔드포인트
-
-### 모니터링 (Monitoring)
-
-```
-GET    /monitoring/api/devices/                        장비 목록 (device_type 필터)
-POST   /monitoring/api/gas-readings/                   가스 데이터 직접 수신 (FastAPI는 Celery 큐 사용)
-POST   /monitoring/api/power-readings/                 전력 데이터 수신 (FastAPI → Django)
-POST   /monitoring/api/node-readings/                  노드 데이터 수신 (FastAPI → Django)
-GET    /monitoring/api/threshold-policies/             임계값 정책 목록
-PATCH  /monitoring/api/threshold-policies/{id}/        임계값 수정
-```
-
-### 시설 (Facilities)
-
-```
-GET    /facilities/api/facilities/                     시설 목록
-GET    /facilities/api/buildings/?facility_id={id}     건물 목록
-GET    /facilities/api/floors/?building_id={id}        층 목록
-GET    /facilities/api/geofences/?floor_id={id}        지오펜스 목록
-POST   /facilities/api/geofences/                      지오펜스 생성
-GET    /facilities/api/workers/                        작업자 목록
-POST   /facilities/api/worker-locations/dummy/         위치 데이터 수신 (FastAPI → Django)
-GET    /facilities/api/sensor-locations/?floor_id={id} 센서 위치 목록
-```
-
-### 알람 (Alerts)
-
-```
-GET    /alerts/api/events/                             알람 이벤트 목록 (status 필터)
-GET    /alerts/api/events/{id}/                        이벤트 상세 + 이력
-POST   /alerts/api/events/{id}/change-status/          상태 변경 (acknowledged / closed)
-GET    /alerts/api/recent/                             최근 5분 열린 알람 (대시보드 폴링용)
-```
-
-### 계정 (Accounts)
-
-```
-POST   /accounts/login/                                로그인
-POST   /accounts/logout/                               로그아웃
-GET    /accounts/profile/                              현재 사용자 프로필
-```
-
-### FastAPI ↔ Django 데이터 계약
-
-```json
-// 가스 데이터 — HTTP가 아닌 Celery 태스크 페이로드로 전달
-// celery.send_task('alerts.tasks.ingest_gas_task', args=[payload])
-{
-  "device_uid": "GAS-001",
-  "measured_at": "2026-06-11T09:00:00+09:00",
-  "co": 18.4,
-  "h2s": 2.1,
-  "o2": 20.5,
-  "co2": 412.0,
-  "no2": 0.1,
-  "so2": 0.2,
-  "o3": 0.05,
-  "nh3": 1.2,
-  "voc": 0.3
-}
-
-// 작업자 위치
-POST /facilities/api/worker-locations/dummy/
-{
-  "worker_id": 1,
-  "x": 23.5,
-  "y": 14.2,
-  "floor_id": 1
-}
-
-// WebSocket 서버 → 프론트엔드
-{
-  "type": "sensor.update",
-  "data": { "device_uid": "GAS-001", "co": 18.4, "danger_level": "normal" }
-}
 ```
 
 ---
@@ -676,6 +315,367 @@ docker compose logs fastapi       | grep "STORY 모드"                 # 스토
 kubectl logs deploy/celery-default | grep "가스 IF 모델 로드"           # IF 모델 로드
 kubectl logs deploy/celery-beat    | grep deactivate-stale-geofences   # geofence sweep
 kubectl logs deploy/fastapi        | grep "STORY 모드"                 # 스토리 진행
+```
+
+---
+
+## 디렉터리 구조
+
+프로젝트 전체 디렉터리 구조는 [docs/directory-structure.md](./docs/directory-structure.md)에서 확인할 수 있습니다.
+
+---
+
+## 데이터 흐름
+
+### ① 서비스 단위
+
+```mermaid
+flowchart LR
+    FA["FastAPI :8001<br/>센서 시뮬레이터"]
+
+    subgraph DJP["Django :8000 (Daphne)"]
+        API["수신 API<br/>전력 · 위치 · 노드"]
+        WS["WebSocket"]
+    end
+
+    R[("Redis<br/>큐 3개 + Channel Layer")]
+    CW["Celery 워커<br/>default · forecast · events"]
+    PG[("PostgreSQL")]
+    UI["관제 대시보드"]
+    NT["Slack · Discord"]
+
+    FA -->|"가스 (큐)"| R
+    FA -->|"전력 · 위치 (HTTP)"| API
+    API -->|"작업 등록"| R
+    R <-->|"작업 처리 · 결과 발행"| CW
+    API --> PG
+    CW --> PG
+    R -->|"Channel Layer"| WS
+    WS --> UI
+    CW --> NT
+```
+
+### ② Celery 큐 구조
+
+```mermaid
+flowchart LR
+    subgraph PR["작업을 넣는 쪽 (Producer)"]
+        FA["FastAPI<br/>가스 데이터"]
+        DJ["Django<br/>전력 수신 · 시설 변경 signal"]
+        BT["Celery Beat<br/>주기 작업"]
+    end
+
+    subgraph RD["Redis 브로커"]
+        QD[["celery 큐 (default)"]]
+        QF[["forecast 큐"]]
+        QE[["events 큐"]]
+    end
+
+    subgraph WK["작업을 처리하는 쪽 (Celery 워커)"]
+        WD["default 워커<br/>ingest_gas_task (임계값 · IF)<br/>└ forecast 큐로 ARIMA 위임<br/>send_all_notifications<br/>→ WebSocket · Slack · Discord<br/>check_missing_devices<br/>run_data_retention · stale 정리"]
+        WF["forecast 워커 · 동시성 1<br/>forecast_gas_task<br/>forecast_power_task<br/>(ARIMA)"]
+        WE["events 워커 · 동시성 1<br/>handle_floor_grid_changed<br/>handle_floor_dimensions_changed"]
+    end
+
+    FA -->|"send_task"| QD
+    BT -->|"1분 · 30초 · 매일 03:00"| QD
+    DJ -->|"forecast_power_task.delay"| QF
+    DJ -->|"signal → on_commit .delay"| QE
+    QD --> WD
+    QF --> WF
+    QE --> WE
+```
+
+### ③ 시퀀스: 가스 처리
+
+파란 구간은 동기 처리, 주황 구간은 비동기 처리입니다.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant FA as FastAPI
+    participant Q as Redis 큐
+    participant WD as Celery default 워커
+    participant DB as PostgreSQL
+    participant WF as Celery forecast 워커
+    participant CL as Redis Channel Layer
+    participant UI as 대시보드
+
+    FA-)Q: send_task(ingest_gas_task) [celery 큐]
+    Note over FA: 큐에 넣고 바로 반환 (비동기)
+    Q-)WD: 작업 전달
+
+    rect rgb(235, 245, 255)
+    Note over WD: process_gas_ingest — 동기 처리 구간
+    WD->>DB: GasReading 저장
+    WD->>WD: 임계값 판단 · Z-Score · Change Point
+    WD->>WD: Isolation Forest (현재 시점 9채널)
+    WD->>DB: 이상 시 AlarmEvent 생성
+    end
+
+    WD-)Q: forecast_gas_task.delay() [forecast 큐]
+    WD-)CL: group_send(sensor)
+    CL-)UI: WebSocket 실시간 갱신
+
+    rect rgb(255, 243, 230)
+    Note over WF: 별도 워커 — 비동기 처리 구간
+    Q-)WF: 작업 전달
+    WF->>WF: ARIMA 미래 예측
+    WF->>DB: ForecastSnapshot upsert
+    WF->>DB: 임계 도달 예상 시 예측 AlarmEvent
+    end
+```
+
+### ④ 시퀀스: 전력 처리
+
+Django가 HTTP 요청 안에서 동기로 처리하고, ARIMA만 큐로 넘깁니다.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant FA as FastAPI
+    participant DJ as Django
+    participant DB as PostgreSQL
+    participant Q as Redis 큐
+    participant WF as Celery forecast 워커
+
+    FA->>+DJ: HTTP POST /monitoring/api/power-readings/
+
+    rect rgb(235, 245, 255)
+    Note over DJ: process_power_ingest — HTTP 요청 안에서 동기 처리
+    DJ->>DB: PowerReading 저장
+    DJ->>DJ: 부하율 임계값 판단
+    DJ->>DJ: Isolation Forest (전력 채널)
+    DJ->>DB: 이상 시 AlarmEvent 생성
+    end
+
+    DJ-)Q: forecast_power_task.delay() [forecast 큐]
+    DJ-->>-FA: 200 OK
+
+    rect rgb(255, 243, 230)
+    Q-)WF: 작업 전달
+    WF->>WF: ARIMA 미래 예측
+    WF->>DB: ForecastSnapshot upsert / 예측 AlarmEvent
+    end
+```
+
+### ⑤ 시퀀스: 알림 발송
+
+채널마다 별도 태스크로 나눠서 하나가 실패해도 나머지는 발송됩니다.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SV as AlarmEvent 생성 지점<br/>(Django 또는 Celery 워커)
+    participant Q as Redis 큐
+    participant WD as Celery default 워커
+    participant UI as 대시보드
+    participant EX as Slack · Discord
+
+    SV->>SV: OPEN 이벤트 조회 (5분 중복 방지)
+    SV-)Q: send_all_notifications.delay()
+    Q-)WD: 작업 전달
+    par 채널별 독립 태스크
+        WD-)Q: push_websocket_alert.delay()
+        Q-)WD: 실행
+        WD-)UI: 알람 팝업 (ws/alerts)
+    and
+        WD-)Q: send_slack_notification.delay()
+        Q-)WD: 실행 (실패 시 재시도 3회)
+        WD->>EX: Webhook
+    and
+        WD-)Q: send_discord_notification.delay()
+        Q-)WD: 실행 (실패 시 재시도 3회)
+        WD->>EX: Webhook
+    end
+```
+
+---
+
+## 주요 기능
+
+### 1. 실시간 가스 센서 모니터링
+
+- 9종 가스 (CO, H₂S, CO₂, O₂, NO₂, SO₂, O₃, NH₃, VOC) 60초 주기 수신
+- 임계값 초과 시 자동 알람 생성 (`ThresholdPolicy`(DB) 우선, 없으면 `DEFAULT_THRESHOLDS` 폴백)
+- O₂는 역방향 판단 (낮을수록 위험: 16% 미만 → 위험, 16~18% → 경고, 23.5% 초과 → 경고·기준 미정 임시 처리)
+
+| 가스 | 경고 임계값 | 위험 임계값 |
+|---|---|---|
+| CO | 25 ppm | 200 ppm |
+| H₂S | 10 ppm | 15 ppm |
+| CO₂ | 1,000 ppm | 5,000 ppm |
+| O₂ | 16~18% 또는 23.5% 초과 | < 16% |
+
+### 2. 전력 채널 모니터링
+
+- 32개 채널 (PWR-001 16채널 / PWR-002 8채널 / PWR-003 8채널) 실시간 전류·전압·전력 수신
+- 정격 대비 부하율로 위험 판단: 75% 이상 → 위험, 50~75% → 경고
+- 통신 오류(-1) 및 OFF 상태 자동 감지
+
+### 3. 작업자 위치 추적 + 지오펜스
+
+- 5명 작업자 위치 60초 주기 업데이트 (±2m 상태 기반 이동)
+- 지오펜스 판단:
+  - **원형:** 거리 공식으로 내부 판단
+  - **다각형:** 레이 캐스팅 알고리즘
+  - 우선순위: 위험(danger) > 경고(warning) > 안전(safe)
+- 오프듀티 작업자는 지오펜스 판단 생략
+
+### 4. 자동 지오펜스 생성
+
+- 가스 임계값 초과 시 해당 센서 주변에 원형 위험 구역 자동 생성
+  - 위험 수준: 반경 5.0m
+  - 경고 수준: 반경 3.0m
+- 가스 정상화 시 자동 비활성화
+- 이름 형식: `[자동] {센서명}`
+
+### 5. 알람 이벤트 관리
+
+알람 규칙 타입 5종:
+
+| RuleType | 설명 |
+|---|---|
+| `threshold` | 임계값 초과 |
+| `missing` | 데이터 누락 (1분 주기 감지) |
+| `power` | 전력 이상 |
+| `ai` | Isolation Forest 이상 탐지 |
+| `forecast` | ARIMA 예측 경보 |
+
+- 이벤트 상태 라이프사이클: `open → acknowledged → closed`
+- **중복 방지:** 동일 디바이스 5분 이내 열린 이벤트 존재 시 신규 생성 안 함
+- 이력 추적: 상태 변경마다 `EventHistory` 기록
+
+### 6. AI 이상 탐지 · 예측 경보
+
+- **Isolation Forest:** 가스 센서 9채널의 다변량 이상값 실시간 탐지 (전력 IF는 현재 비활성 — Phase D 결정)
+- **ARIMA:** 가스·전력 시계열 기반 단기 예측 → 임계 도달 예상 시 예측 경보 발생 (forecast 전용 큐)
+- **Z-Score / 슬라이딩 윈도우 / Change Point Detection:** 보조 이상 징후 판단
+- AI 탐지 결과는 `AlarmEvent`(`severity: anomaly / predictive_warning`)로 생성
+
+### 7. Celery 비동기 처리
+
+| 태스크 | 큐 | 주기 |
+|---|---|---|
+| 가스 데이터 인제스트 (`ingest_gas_task`) | default | FastAPI 발행 (60초) |
+| 알람 이벤트 발송 (Slack / Discord / WebSocket) | default | 이벤트 트리거 시 |
+| AI ARIMA 예측 (가스 / 전력) | forecast | 데이터 수신 시 |
+| 누락 장비 감지 | default | 60초 |
+| 시설 이벤트 처리 (IndexGrid 재생성·캐시 무효화) | events | Floor/FloorGrid 변경 시 |
+| 데이터 보존 정책 실행 | default | 매일 03:00 |
+
+### 8. 알림 발송 (Slack / Discord)
+
+- `AlarmPolicy` + `NotificationTemplate`으로 채널별 메시지 포맷 관리
+- `AlarmSendHistory`에 발송 결과(성공/실패/지연) 기록
+- 폴백 템플릿 내장 → DB 레코드 없어도 동작
+
+### 9. 관제 대시보드
+
+- WebSocket 수신으로 새로고침 없이 차트 실시간 갱신
+- Leaflet 지도: 공장 도면 기반 커스텀 CRS (픽셀↔미터 직접 매핑)
+- 레이어 분리: 작업자 / 장비 / 가스센서 / 전력장치 / 지오펜스 / 그리드
+
+### 10. Prometheus + Grafana 모니터링
+
+- Django / FastAPI 요청 메트릭 (`django-prometheus`, `prometheus-fastapi-instrumentator`)
+- Redis 큐 적체 메트릭 (`redis-exporter`)
+- PostgreSQL 메트릭 (`postgres-exporter`)
+- 커스텀 메트릭: 알람 이벤트 건수, AI 예측 처리 시간, Celery 태스크 완료 건수
+- Celery worker 메트릭: 단명 worker 프로세스라 직접 스크랩 대신 태스크 완료 시 **Pushgateway**로 push (`PUSHGATEWAY_URL` 설정 시 동작 — 현재 K8s 환경에만 배포)
+- Alertmanager를 통한 임계 알림 라우팅 (시스템 장애 → Discord)
+
+---
+
+## WebSocket 채널
+
+층(floor) 단위 채널 3개와 전역 알람 채널 1개로 분리됩니다.
+
+| 채널 그룹 | URL 패턴 | 전달 데이터 |
+|---|---|---|
+| `floor_{id}_sensor` | `ws/floor/<floor_id>/sensor/` | 가스·전력 수치, 위험 수준 |
+| `floor_{id}_worker` | `ws/floor/<floor_id>/worker/` | 작업자 위치, 안전 상태 |
+| `floor_{id}_geofence` | `ws/floor/<floor_id>/geofence/` | 지오펜스 생성·변경·삭제 |
+| `alerts` / `system_alerts` | `ws/alerts/` | 전역 알람 팝업 (system_alerts는 관리자 전용) |
+
+---
+
+## API 엔드포인트
+
+### 모니터링 (Monitoring)
+
+```
+GET    /monitoring/api/devices/                        장비 목록 (device_type 필터)
+POST   /monitoring/api/gas-readings/                   가스 데이터 직접 수신 (FastAPI는 Celery 큐 사용)
+POST   /monitoring/api/power-readings/                 전력 데이터 수신 (FastAPI → Django)
+POST   /monitoring/api/node-readings/                  노드 데이터 수신 (FastAPI → Django)
+GET    /monitoring/api/threshold-policies/             임계값 정책 목록
+PATCH  /monitoring/api/threshold-policies/{id}/        임계값 수정
+```
+
+### 시설 (Facilities)
+
+```
+GET    /facilities/api/facilities/                     시설 목록
+GET    /facilities/api/buildings/?facility_id={id}     건물 목록
+GET    /facilities/api/floors/?building_id={id}        층 목록
+GET    /facilities/api/geofences/?floor_id={id}        지오펜스 목록
+POST   /facilities/api/geofences/                      지오펜스 생성
+GET    /facilities/api/workers/                        작업자 목록
+POST   /facilities/api/worker-locations/dummy/         위치 데이터 수신 (FastAPI → Django)
+GET    /facilities/api/sensor-locations/?floor_id={id} 센서 위치 목록
+```
+
+### 알람 (Alerts)
+
+```
+GET    /alerts/api/events/                             알람 이벤트 목록 (status 필터)
+GET    /alerts/api/events/{id}/                        이벤트 상세 + 이력
+POST   /alerts/api/events/{id}/change-status/          상태 변경 (acknowledged / closed)
+GET    /alerts/api/recent/                             최근 5분 열린 알람 (대시보드 폴링용)
+```
+
+### 계정 (Accounts)
+
+```
+POST   /accounts/login/                                로그인
+POST   /accounts/logout/                               로그아웃
+GET    /accounts/profile/                              현재 사용자 프로필
+```
+
+### FastAPI ↔ Django 데이터 계약
+
+```json
+// 가스 데이터 — HTTP가 아닌 Celery 태스크 페이로드로 전달
+// celery.send_task('alerts.tasks.ingest_gas_task', args=[payload])
+{
+  "device_uid": "GAS-001",
+  "measured_at": "2026-06-11T09:00:00+09:00",
+  "co": 18.4,
+  "h2s": 2.1,
+  "o2": 20.5,
+  "co2": 412.0,
+  "no2": 0.1,
+  "so2": 0.2,
+  "o3": 0.05,
+  "nh3": 1.2,
+  "voc": 0.3
+}
+
+// 작업자 위치
+POST /facilities/api/worker-locations/dummy/
+{
+  "worker_id": 1,
+  "x": 23.5,
+  "y": 14.2,
+  "floor_id": 1
+}
+
+// WebSocket 서버 → 프론트엔드
+{
+  "type": "sensor.update",
+  "data": { "device_uid": "GAS-001", "co": 18.4, "danger_level": "normal" }
+}
 ```
 
 ---
