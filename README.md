@@ -69,46 +69,6 @@ DRF 3.16.0          REST API 프레임워크
 
 ## 시스템 아키텍처
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│               FastAPI 서버 (:8001)                            │
-│  가짜 센서값 생성 (60초 간격)                                     │
-│  가스 9종 / 전력 34채널 (장비 3대) / 작업자 위치 5명                 │
-└──────────────────┬───────────────────────────────────────────┘
-                   │ 가스: Celery 태스크 직접 큐잉 (ingest_gas_task → Redis)
-                   │ 전력·위치·노드: HTTP POST (REST API)
-                   ▼
-┌──────────────────────────────────────────────────────────────┐
-│     Django + Daphne ASGI (:8000) / Celery Worker (가스)       │
-│  ① 데이터 수신 → DB 저장 (PostgreSQL)                           │
-│  ② 임계값 비교 + 지오펜스 판단                                     │
-│  ③ AI 분석: Isolation Forest(동기) / ARIMA(forecast 큐)         │
-│  ④ AlarmEvent 생성 (5분 중복 방지)                               │
-│  ⑤ channel_layer.group_send() → Redis                        │
-│  ⑥ Celery 태스크 위임 (알람 발송 등)                              │
-└──────────────────┬───────────────────────────────────────────┘
-       ┌───────────┤────────────────────────────┐
-       │           │                            │
-  WebSocket    Redis :6379               Celery Workers
-  (ws://)   (Channel Layer +          ┌─ worker (default)
-       │     Pub/Sub + Broker)        ├─ forecast (AI 예측)
-       ▼                              └─ events (Floor/FloorGrid 치수 변경, IndexGrid 재생성 시)
-┌──────────────────┐          Celery Beat
-│  프론트엔드         │            ├─ 누락 장비 감지 (1분)
-│  Chart.js        │            └─ 데이터 보존 (매일 03:00)
-│  Leaflet         │
-│  WebSocket 수신   │
-└──────────────────┘
-
-┌──────────────────────────────────────────────────────────────┐
-│            모니터링 스택                                        │
-│  Prometheus (:9090) ← Django / FastAPI / Redis / PostgreSQL  │
-│                     ← Pushgateway (Celery worker 메트릭, K8s)  │
-│  Alertmanager (:9093) ← Prometheus 알림 라우팅                  │
-│  Grafana (:3000) ← 메트릭 대시보드                               │
-└──────────────────────────────────────────────────────────────┘
-```
-
 ```mermaid
 flowchart TB
     FA["<b>FastAPI 서버 (:8001)</b><br/>가짜 센서값 생성 (60초 간격)<br/>가스 9종 / 전력 34채널 (장비 3대) / 작업자 위치 5명"]
