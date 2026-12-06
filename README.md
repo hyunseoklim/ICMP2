@@ -402,7 +402,7 @@ flowchart TB
         G3["AlarmEvent 생성 (5분 중복 방지)"]
         G4["Celery 태스크 →<br/>Slack / Discord / WebSocket 발송"]
         G5["자동 지오펜스 업데이트<br/>(update_geofence_from_gas)"]
-        G6["channel_layer.group_send<br/>(&quot;floor_{id}_sensor&quot;)"]
+        G6["channel_layer.group_send<br/>('floor_{id}_sensor')"]
         G7["<b>[WebSocket Consumer]</b><br/>facilities/consumers.py::SensorConsumer<br/>ws://host/ws/floor/{floor_id}/sensor/"]
         G8["<b>[프론트엔드]</b><br/>onmessage → Chart.js 차트 갱신"]
 
@@ -432,7 +432,7 @@ flowchart TB
         direction TB
         L1["<b>[FastAPI]</b><br/>작업자 위치 생성 (60초)"]
         L2["<b>[Django]</b> facilities/views.py<br/>WorkerLocation DB 저장<br/>sync_worker_status() → 지오펜스 판단<br/>Worker.safety_status 업데이트"]
-        L3["channel_layer.group_send<br/>(&quot;floor_{id}_worker&quot;)"]
+        L3["channel_layer.group_send<br/>('floor_{id}_worker')"]
         L4["<b>[프론트엔드]</b><br/>onmessage → Leaflet 마커 위치 갱신"]
 
         L1 -- "POST /facilities/api/worker-locations/dummy/<br/>{worker_id, x, y, floor_id}" --> L2
