@@ -109,6 +109,67 @@ DRF 3.16.0          REST API 프레임워크
 └──────────────────────────────────────────────────────────────┘
 ```
 
+```mermaid
+flowchart TB
+    FA["<b>FastAPI 서버 (:8001)</b><br/>가짜 센서값 생성 (60초 간격)<br/>가스 9종 / 전력 34채널 (장비 3대) / 작업자 위치 5명"]
+
+    subgraph CORE["Django + Daphne ASGI (:8000) / Celery Worker (가스)"]
+        direction TB
+        S1["① 데이터 수신 → DB 저장 (PostgreSQL)"]
+        S2["② 임계값 비교 + 지오펜스 판단"]
+        S3["③ AI 분석: Isolation Forest(동기) / ARIMA(forecast 큐)"]
+        S4["④ AlarmEvent 생성 (5분 중복 방지)"]
+        S5["⑤ channel_layer.group_send() → Redis"]
+        S6["⑥ Celery 태스크 위임 (알람 발송 등)"]
+        S1 --> S2 --> S3 --> S4 --> S5 --> S6
+    end
+
+    DB[("PostgreSQL")]
+    REDIS[("Redis :6379<br/>Channel Layer + Pub/Sub + Broker")]
+
+    subgraph WORKERS["Celery Workers"]
+        W1["worker (default)"]
+        W2["forecast (AI 예측)"]
+        W3["events (Floor/FloorGrid 치수 변경,<br/>IndexGrid 재생성 시)"]
+    end
+
+    subgraph BEAT["Celery Beat"]
+        B1["누락 장비 감지 (1분)"]
+        B2["데이터 보존 (매일 03:00)"]
+    end
+
+    subgraph FE["프론트엔드"]
+        F1["Chart.js"]
+        F2["Leaflet"]
+        F3["WebSocket 수신"]
+    end
+
+    FA -- "가스: Celery 태스크 직접 큐잉<br/>(ingest_gas_task → Redis)" --> REDIS
+    REDIS -- "ingest_gas_task" --> CORE
+    FA -- "전력·위치·노드: HTTP POST (REST API)" --> CORE
+    CORE --> DB
+    CORE --> REDIS
+    CORE -- "WebSocket (ws://)" --> FE
+    REDIS --> WORKERS
+    BEAT --> REDIS
+
+    subgraph MON["모니터링 스택"]
+        PROM["Prometheus (:9090)"]
+        PG["Pushgateway<br/>(Celery worker 메트릭, K8s)"]
+        AM["Alertmanager (:9093)<br/>알림 라우팅"]
+        GF["Grafana (:3000)<br/>메트릭 대시보드"]
+    end
+
+    CORE -. 메트릭 .-> PROM
+    FA -. 메트릭 .-> PROM
+    REDIS -. 메트릭 .-> PROM
+    DB -. 메트릭 .-> PROM
+    WORKERS -. push .-> PG
+    PG -.-> PROM
+    PROM --> AM
+    PROM --> GF
+```
+
 ---
 
 ## 디렉터리 구조
@@ -330,6 +391,53 @@ ICMP2/
               ▼
 [프론트엔드]
   onmessage → Leaflet 마커 위치 갱신
+```
+
+```mermaid
+flowchart TB
+    subgraph GAS["가스 데이터 흐름"]
+        direction TB
+        G1["<b>[FastAPI]</b><br/>가스 데이터 생성 (60초)"]
+        G2["<b>[Celery Worker]</b><br/>alerts/tasks.py::ingest_gas_task<br/>monitoring/services.py::process_gas_ingest()<br/>GasReading DB 저장<br/>임계값 비교 (check_gas_thresholds)"]
+        G3["AlarmEvent 생성 (5분 중복 방지)"]
+        G4["Celery 태스크 →<br/>Slack / Discord / WebSocket 발송"]
+        G5["자동 지오펜스 업데이트<br/>(update_geofence_from_gas)"]
+        G6["channel_layer.group_send<br/>(&quot;floor_{id}_sensor&quot;)"]
+        G7["<b>[WebSocket Consumer]</b><br/>facilities/consumers.py::SensorConsumer<br/>ws://host/ws/floor/{floor_id}/sensor/"]
+        G8["<b>[프론트엔드]</b><br/>onmessage → Chart.js 차트 갱신"]
+
+        G1 -- "Celery send_task('alerts.tasks.ingest_gas_task')<br/>Redis 브로커 직접 큐잉<br/>{device_uid, measured_at, co, h2s, co2, o2, no2, so2, o3, nh3, voc}" --> G2
+        G2 -- "임계값 초과" --> G3 --> G4
+        G2 --> G5
+        G2 --> G6
+        G6 -- "Redis Channel Layer" --> G7 --> G8
+    end
+
+    subgraph AI["AI 분석 흐름 (process_gas_ingest 이어서)"]
+        direction TB
+        A1["<b>STEP F</b>: Isolation Forest 이상 탐지<br/>(동기, monitoring/ai/gas_if.py)"]
+        A2["AlarmEvent<br/>(severity=anomaly)"]
+        A3["<b>STEP G</b>: forecast_gas_task.delay()<br/>→ Celery forecast 큐"]
+        A4["ARIMA 예측"]
+        A5["AlarmEvent<br/>(severity=predictive_warning)"]
+
+        A1 -- "이상 시" --> A2
+        A3 --> A4 -- "임계 도달 예상 시" --> A5
+    end
+
+    G2 --> A1
+    G2 --> A3
+
+    subgraph WORKER["작업자 위치 흐름"]
+        direction TB
+        L1["<b>[FastAPI]</b><br/>작업자 위치 생성 (60초)"]
+        L2["<b>[Django]</b> facilities/views.py<br/>WorkerLocation DB 저장<br/>sync_worker_status() → 지오펜스 판단<br/>Worker.safety_status 업데이트"]
+        L3["channel_layer.group_send<br/>(&quot;floor_{id}_worker&quot;)"]
+        L4["<b>[프론트엔드]</b><br/>onmessage → Leaflet 마커 위치 갱신"]
+
+        L1 -- "POST /facilities/api/worker-locations/dummy/<br/>{worker_id, x, y, floor_id}" --> L2
+        L2 --> L3 --> L4
+    end
 ```
 
 ---
