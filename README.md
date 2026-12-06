@@ -143,11 +143,14 @@ flowchart TB
 
 ```bash
 # 저장소 클론
-git clone <repo-url>
-cd ICMP2
+git clone https://github.com/jucicoola/Industrial_safety_monitoring_platform.git
+cd Industrial_safety_monitoring_platform
 
-# 환경 변수 파일 작성
-cp .env.example .env   # DB_USER, DB_PASSWORD, DB_NAME, REDIS_HOST 등 설정
+# 환경 변수 파일 작성 (DJANGO_SECRET_KEY·DB_PASSWORD는 반드시 입력)
+cp .env.example .env
+
+# Alertmanager 설정 파일 작성 (없으면 alertmanager 컨테이너 기동 실패)
+cp alertmanager/alertmanager.yml.example alertmanager/alertmanager.yml
 
 # 전체 스택 실행
 # (PostgreSQL, Redis, Django, FastAPI, Celery workers, Prometheus, Grafana, Alertmanager)
@@ -173,7 +176,7 @@ pip install -r requirements.txt
 # DB 마이그레이션
 python manage.py migrate
 
-# (선택) 초기 시드 데이터 생성
+# 초기 시드 데이터 생성 (필수 — 장비·층·계정 생성)
 python manage.py seed              # 전체 시드 (--flush: DB 초기화 후, --section: 부분 시드)
 ```
 
@@ -206,8 +209,9 @@ celery -A config beat --loglevel=info
 운영에 가까운 환경을 재현합니다. 둘 다 마지막에 `fastapi_app/fake_data2.py`의
 통합 검증 **스토리**(1회 ≈ 21분)를 재생합니다.
 
-> 스토리 속도는 [k8s/05-fastapi.yaml](k8s/05-fastapi.yaml#L34) 34번째 줄 `STORY_TICK_SECONDS`
-> `value`를 **낮추면**(예: `"0.5"`) 빨라집니다(값이 작을수록 빠름).
+> 스토리 속도는 `STORY_TICK_SECONDS`(초, 기본 2)를 **낮추면**(예: `0.5`) 빨라집니다(값이 작을수록 빠름).
+> - 방법 A: `.env`에 `STORY_TICK_SECONDS=0.5` 추가 후 `docker compose up -d fastapi`
+> - 방법 B: [k8s/05-fastapi.yaml](k8s/05-fastapi.yaml#L34) 34번째 줄 `value` 수정 후 `kubectl apply -f k8s/05-fastapi.yaml`
 > 호스트에 Python·`pip install`은 불필요합니다 — 의존성은 이미지 빌드 시 컨테이너 안에 설치됩니다.
 
 ---
@@ -218,10 +222,14 @@ celery -A config beat --loglevel=info
 
 ```bash
 # 코드 받기
-git clone <repo-url> && cd ICMP2 && git checkout dev
+git clone https://github.com/jucicoola/Industrial_safety_monitoring_platform.git
+cd Industrial_safety_monitoring_platform
 
 # .env 생성 후 빈 값 채우기 (DJANGO_SECRET_KEY·DB_PASSWORD는 반드시 입력)
 cp .env.example .env
+
+# Alertmanager 설정 파일 생성 (없으면 alertmanager 컨테이너 기동 실패)
+cp alertmanager/alertmanager.yml.example alertmanager/alertmanager.yml
 
 # 전체 스택 빌드 + 기동 (최초 빌드는 수 분 소요)
 docker compose up -d --build
@@ -257,7 +265,8 @@ curl -X POST http://localhost:8001/story/restart     # → {"status":"restarted"
 
 ```bash
 # 코드 받기
-git clone <repo-url> && cd ICMP2 && git checkout dev
+git clone https://github.com/jucicoola/Industrial_safety_monitoring_platform.git
+cd Industrial_safety_monitoring_platform
 
 # minikube 기동 + ingress (icmp2.local 라우팅에 필수)
 minikube start --cpus=4 --memory=8g

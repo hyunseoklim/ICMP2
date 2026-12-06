@@ -1,0 +1,35 @@
+# Alertmanager 설정 예시 (Docker Compose용)
+#
+#   cp alertmanager/alertmanager.yml.example alertmanager/alertmanager.yml
+#
+# 이 상태 그대로도 Alertmanager는 정상 기동합니다 (알림은 어디로도 발송되지 않음).
+# Discord로 시스템 장애 알림을 받으려면 아래 receiver를 discord로 바꾸고
+# webhook_url을 실제 값으로 채우세요. alertmanager.yml은 .gitignore 대상이라 커밋되지 않습니다.
+
+global:
+  resolve_timeout: 5m
+
+route:
+  group_by: ['alertname', 'service']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 1h
+  receiver: 'null'          # Discord 사용 시 'discord'로 변경
+
+receivers:
+  - name: 'null'
+
+  # - name: 'discord'
+  #   discord_configs:
+  #     - webhook_url: 'https://discord.com/api/webhooks/...'
+  #       title: '[{{ .Status | toUpper }}] {{ .CommonLabels.service }} 시스템 알림'
+  #       message: |
+  #         {{ range .Alerts -}}
+  #         {{ if eq .Status "resolved" }}✅ {{ end }}**{{ .Annotations.summary }}**{{ if eq .Status "resolved" }} 정상화{{ end }}
+  #         {{ if eq .Status "firing" -}}
+  #         {{ .Annotations.description }}
+  #         심각도: {{ .Labels.severity }}
+  #         {{ end -}}
+  #         발생: {{ .StartsAt.Local.Format "2006-01-02 15:04:05" }}
+  #         {{ if eq .Status "resolved" }}해결: {{ .EndsAt.Local.Format "2006-01-02 15:04:05" }}{{ end -}}
+  #         {{ end }}
