@@ -24,9 +24,9 @@
 
 ## 프로젝트 개요
 
-현장에서 발생하는 가스 누출, 전력 이상, 작업자 위험 구역 진입은 **사고가 발생한 후에야 인지**되는 구조적 문제가 있습니다.
-
-ICMP2는 센서 데이터, 위치 정보, 판단 로직을 하나의 화면에서 실시간으로 연결해 **사전 감지 → 알람 발생 → 알림 발송**까지의 흐름을 자동화하며, AI 기반 이상 탐지와 예측 경보로 임계값 초과 이전에 위험을 예고합니다.
+산업 현장에서 가스 누출, 전력 이상으로 인한 산업 재해는 실시간 감시가 어렵고, 예측이 어려워 피해가 발생한 후에야 문제가 파악되는 구조적 한계가 있음.
+본 프로젝트에서는 언제 어디서든 한 눈에 위험 요인을 감시할 수 있도록 센서 데이터, 작업자 위치 정보, 판단 결과를 화면에 연결하여 실시간으로 확인할 수 있도록 
+하였으며, AI를 활용하여 위험 요인을 사전 예측하고 위기 발생 시 알람 자동 발송함으로써 산업 재해를 예방하고 피해를 최소화하고자 하였음.    
 
 | 항목 | 내용 |
 |---|---|
@@ -107,6 +107,67 @@ DRF 3.16.0          REST API 프레임워크
 │  Alertmanager (:9093) ← Prometheus 알림 라우팅                  │
 │  Grafana (:3000) ← 메트릭 대시보드                               │
 └──────────────────────────────────────────────────────────────┘
+```
+
+```mermaid
+flowchart TB
+    FA["<b>FastAPI 서버 (:8001)</b><br/>가짜 센서값 생성 (60초 간격)<br/>가스 9종 / 전력 34채널 (장비 3대) / 작업자 위치 5명"]
+
+    subgraph CORE["Django + Daphne ASGI (:8000) / Celery Worker (가스)"]
+        direction TB
+        S1["① 데이터 수신 → DB 저장 (PostgreSQL)"]
+        S2["② 임계값 비교 + 지오펜스 판단"]
+        S3["③ AI 분석: Isolation Forest(동기) / ARIMA(forecast 큐)"]
+        S4["④ AlarmEvent 생성 (5분 중복 방지)"]
+        S5["⑤ channel_layer.group_send() → Redis"]
+        S6["⑥ Celery 태스크 위임 (알람 발송 등)"]
+        S1 --> S2 --> S3 --> S4 --> S5 --> S6
+    end
+
+    DB[("PostgreSQL")]
+    REDIS[("Redis :6379<br/>Channel Layer + Pub/Sub + Broker")]
+
+    subgraph WORKERS["Celery Workers"]
+        W1["worker (default)"]
+        W2["forecast (AI 예측)"]
+        W3["events (Floor/FloorGrid 치수 변경,<br/>IndexGrid 재생성 시)"]
+    end
+
+    subgraph BEAT["Celery Beat"]
+        B1["누락 장비 감지 (1분)"]
+        B2["데이터 보존 (매일 03:00)"]
+    end
+
+    subgraph FE["프론트엔드"]
+        F1["Chart.js"]
+        F2["Leaflet"]
+        F3["WebSocket 수신"]
+    end
+
+    FA -- "가스: Celery 태스크 직접 큐잉<br/>(ingest_gas_task → Redis)" --> REDIS
+    REDIS -- "ingest_gas_task" --> CORE
+    FA -- "전력·위치·노드: HTTP POST (REST API)" --> CORE
+    CORE --> DB
+    CORE --> REDIS
+    CORE -- "WebSocket (ws://)" --> FE
+    REDIS --> WORKERS
+    BEAT --> REDIS
+
+    subgraph MON["모니터링 스택"]
+        PROM["Prometheus (:9090)"]
+        PG["Pushgateway<br/>(Celery worker 메트릭, K8s)"]
+        AM["Alertmanager (:9093)<br/>알림 라우팅"]
+        GF["Grafana (:3000)<br/>메트릭 대시보드"]
+    end
+
+    CORE -. 메트릭 .-> PROM
+    FA -. 메트릭 .-> PROM
+    REDIS -. 메트릭 .-> PROM
+    DB -. 메트릭 .-> PROM
+    WORKERS -. push .-> PG
+    PG -.-> PROM
+    PROM --> AM
+    PROM --> GF
 ```
 
 ---
@@ -277,59 +338,167 @@ ICMP2/
 
 ## 데이터 흐름
 
+### ① 서비스 단위
+
+```mermaid
+flowchart LR
+    FA["FastAPI :8001<br/>센서 시뮬레이터"]
+
+    subgraph DJP["Django :8000 (Daphne)"]
+        API["수신 API<br/>전력 · 위치 · 노드"]
+        WS["WebSocket"]
+    end
+
+    R[("Redis<br/>큐 3개 + Channel Layer")]
+    CW["Celery 워커<br/>default · forecast · events"]
+    PG[("PostgreSQL")]
+    UI["관제 대시보드"]
+    NT["Slack · Discord"]
+
+    FA -->|"가스 (큐)"| R
+    FA -->|"전력 · 위치 (HTTP)"| API
+    API -->|"작업 등록"| R
+    R <-->|"작업 처리 · 결과 발행"| CW
+    API --> PG
+    CW --> PG
+    R -->|"Channel Layer"| WS
+    WS --> UI
+    CW --> NT
 ```
-[FastAPI]
-  가스 데이터 생성 (60초)
-      │
-      │ Celery send_task('alerts.tasks.ingest_gas_task')  ← Redis 브로커 직접 큐잉
-      │ Payload: {device_uid, measured_at, co, h2s, co2, o2, no2, so2, o3, nh3, voc}
-      ▼
-[Celery Worker - alerts/tasks.py::ingest_gas_task]
-  monitoring/services.py::process_gas_ingest() 실행
-  GasReading DB 저장
-  임계값 비교 (check_gas_thresholds)
-      │
-      ├─ 임계값 초과 → AlarmEvent 생성 (5분 중복 방지)
-      │   └─ Celery 태스크 → Slack/Discord/WebSocket 발송
-      ├─ 자동 지오펜스 업데이트 (update_geofence_from_gas)
-      │
-      └─ channel_layer.group_send("floor_{id}_sensor", {...})
-              │
-              │ Redis Channel Layer
-              ▼
-[WebSocket Consumer - facilities/consumers.py::SensorConsumer]
-  ws://host/ws/floor/{floor_id}/sensor/
-      │
-      ▼
-[프론트엔드]
-  onmessage → Chart.js 차트 갱신
 
----
+### ② Celery 큐 구조
 
-[Celery Worker - process_gas_ingest()] (이어서)
-  STEP F: Isolation Forest 이상 탐지 (동기, monitoring/ai/gas_if.py)
-      └─ 이상 시 AlarmEvent(severity=anomaly) 생성
-  STEP G: forecast_gas_task.delay() → Celery forecast 큐
-      └─ ARIMA 예측 → 임계 도달 예상 시 AlarmEvent(severity=predictive_warning) 생성
+```mermaid
+flowchart LR
+    subgraph PR["작업을 넣는 쪽 (Producer)"]
+        FA["FastAPI<br/>가스 데이터"]
+        DJ["Django<br/>전력 수신 · 시설 변경 signal"]
+        BT["Celery Beat<br/>주기 작업"]
+    end
 
----
+    subgraph RD["Redis 브로커"]
+        QD[["celery 큐 (default)"]]
+        QF[["forecast 큐"]]
+        QE[["events 큐"]]
+    end
 
-[FastAPI]
-  작업자 위치 생성 (60초)
-      │
-      │ POST /facilities/api/worker-locations/dummy/
-      │ Body: {worker_id, x, y, floor_id}
-      ▼
-[Django - facilities/views.py]
-  WorkerLocation DB 저장
-  sync_worker_status() 호출 → 지오펜스 판단
-  Worker.safety_status 업데이트
-      │
-      └─ channel_layer.group_send("floor_{id}_worker", {...})
-              │
-              ▼
-[프론트엔드]
-  onmessage → Leaflet 마커 위치 갱신
+    subgraph WK["작업을 처리하는 쪽 (Celery 워커)"]
+        WD["default 워커<br/>ingest_gas_task (임계값 · IF)<br/>└ forecast 큐로 ARIMA 위임<br/>send_all_notifications<br/>→ WebSocket · Slack · Discord<br/>check_missing_devices<br/>run_data_retention · stale 정리"]
+        WF["forecast 워커 · 동시성 1<br/>forecast_gas_task<br/>forecast_power_task<br/>(ARIMA)"]
+        WE["events 워커 · 동시성 1<br/>handle_floor_grid_changed<br/>handle_floor_dimensions_changed"]
+    end
+
+    FA -->|"send_task"| QD
+    BT -->|"1분 · 30초 · 매일 03:00"| QD
+    DJ -->|"forecast_power_task.delay"| QF
+    DJ -->|"signal → on_commit .delay"| QE
+    QD --> WD
+    QF --> WF
+    QE --> WE
+```
+
+### ③ 시퀀스: 가스 처리
+
+파란 구간은 동기 처리, 주황 구간은 비동기 처리입니다.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant FA as FastAPI
+    participant Q as Redis 큐
+    participant WD as Celery default 워커
+    participant DB as PostgreSQL
+    participant WF as Celery forecast 워커
+    participant CL as Redis Channel Layer
+    participant UI as 대시보드
+
+    FA-)Q: send_task(ingest_gas_task) [celery 큐]
+    Note over FA: 큐에 넣고 바로 반환 (비동기)
+    Q-)WD: 작업 전달
+
+    rect rgb(235, 245, 255)
+    Note over WD: process_gas_ingest — 동기 처리 구간
+    WD->>DB: GasReading 저장
+    WD->>WD: 임계값 판단 · Z-Score · Change Point
+    WD->>WD: Isolation Forest (현재 시점 9채널)
+    WD->>DB: 이상 시 AlarmEvent 생성
+    end
+
+    WD-)Q: forecast_gas_task.delay() [forecast 큐]
+    WD-)CL: group_send(sensor)
+    CL-)UI: WebSocket 실시간 갱신
+
+    rect rgb(255, 243, 230)
+    Note over WF: 별도 워커 — 비동기 처리 구간
+    Q-)WF: 작업 전달
+    WF->>WF: ARIMA 미래 예측
+    WF->>DB: ForecastSnapshot upsert
+    WF->>DB: 임계 도달 예상 시 예측 AlarmEvent
+    end
+```
+
+### ④ 시퀀스: 전력 처리
+
+Django가 HTTP 요청 안에서 동기로 처리하고, ARIMA만 큐로 넘깁니다.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant FA as FastAPI
+    participant DJ as Django
+    participant DB as PostgreSQL
+    participant Q as Redis 큐
+    participant WF as Celery forecast 워커
+
+    FA->>+DJ: HTTP POST /monitoring/api/power-readings/
+
+    rect rgb(235, 245, 255)
+    Note over DJ: process_power_ingest — HTTP 요청 안에서 동기 처리
+    DJ->>DB: PowerReading 저장
+    DJ->>DJ: 부하율 임계값 판단
+    DJ->>DJ: Isolation Forest (전력 채널)
+    DJ->>DB: 이상 시 AlarmEvent 생성
+    end
+
+    DJ-)Q: forecast_power_task.delay() [forecast 큐]
+    DJ-->>-FA: 200 OK
+
+    rect rgb(255, 243, 230)
+    Q-)WF: 작업 전달
+    WF->>WF: ARIMA 미래 예측
+    WF->>DB: ForecastSnapshot upsert / 예측 AlarmEvent
+    end
+```
+
+### ⑤ 시퀀스: 알림 발송
+
+채널마다 별도 태스크로 나눠서 하나가 실패해도 나머지는 발송됩니다.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SV as AlarmEvent 생성 지점<br/>(Django 또는 Celery 워커)
+    participant Q as Redis 큐
+    participant WD as Celery default 워커
+    participant UI as 대시보드
+    participant EX as Slack · Discord
+
+    SV->>SV: OPEN 이벤트 조회 (5분 중복 방지)
+    SV-)Q: send_all_notifications.delay()
+    Q-)WD: 작업 전달
+    par 채널별 독립 태스크
+        WD-)Q: push_websocket_alert.delay()
+        Q-)WD: 실행
+        WD-)UI: 알람 팝업 (ws/alerts)
+    and
+        WD-)Q: send_slack_notification.delay()
+        Q-)WD: 실행 (실패 시 재시도 3회)
+        WD->>EX: Webhook
+    and
+        WD-)Q: send_discord_notification.delay()
+        Q-)WD: 실행 (실패 시 재시도 3회)
+        WD->>EX: Webhook
+    end
 ```
 
 ---
