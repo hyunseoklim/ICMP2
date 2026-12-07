@@ -17,20 +17,23 @@
                 </div>
             </div>
 
-            <div class="ai-gas-widget__metrics">
-                <div class="ai-gas-widget__metric">
-                    <span class="ai-gas-widget__metric-label">현재 농도</span>
-                    <span class="ai-gas-widget__metric-value" id="aigw-current">—</span>
+            <!-- 좌: 수치(세로 나열) / 우: 차트 -->
+            <div class="ai-gas-widget__main">
+                <div class="ai-gas-widget__metrics">
+                    <div class="ai-gas-widget__metric">
+                        <span class="ai-gas-widget__metric-label">현재 농도</span>
+                        <span class="ai-gas-widget__metric-value" id="aigw-current">—</span>
+                    </div>
+                    <div class="ai-gas-widget__metric-divider"></div>
+                    <div class="ai-gas-widget__metric">
+                        <span class="ai-gas-widget__metric-label" id="aigw-max-label">최대 예상 농도</span>
+                        <span class="ai-gas-widget__metric-value" id="aigw-max">—</span>
+                    </div>
                 </div>
-                <div class="ai-gas-widget__metric-divider"></div>
-                <div class="ai-gas-widget__metric">
-                    <span class="ai-gas-widget__metric-label" id="aigw-max-label">최대 예상 농도</span>
-                    <span class="ai-gas-widget__metric-value" id="aigw-max">—</span>
-                </div>
-            </div>
 
-            <div class="ai-gas-widget__chart">
-                <canvas id="aigw-chart"></canvas>
+                <div class="ai-gas-widget__chart">
+                    <canvas id="aigw-chart"></canvas>
+                </div>
             </div>
 
             <div class="ai-gas-widget__dots" id="aigw-dots"></div>
