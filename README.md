@@ -146,7 +146,7 @@ flowchart TB
 git clone https://github.com/jucicoola/Industrial_safety_monitoring_platform.git
 cd Industrial_safety_monitoring_platform
 
-# 환경 변수 파일 작성 (DJANGO_SECRET_KEY·DB_PASSWORD는 반드시 입력)
+# 환경 변수 파일 작성 (로컬 데모용 기본값이 들어 있어 수정 없이 사용 가능)
 cp .env.example .env
 
 # Alertmanager 설정 파일 작성 (없으면 alertmanager 컨테이너 기동 실패)
@@ -225,7 +225,7 @@ celery -A config beat --loglevel=info
 git clone https://github.com/jucicoola/Industrial_safety_monitoring_platform.git
 cd Industrial_safety_monitoring_platform
 
-# .env 생성 후 빈 값 채우기 (DJANGO_SECRET_KEY·DB_PASSWORD는 반드시 입력)
+# .env 생성 (로컬 데모용 기본값이 들어 있어 수정 없이 사용 가능)
 cp .env.example .env
 
 # Alertmanager 설정 파일 생성 (없으면 alertmanager 컨테이너 기동 실패)
@@ -244,8 +244,9 @@ docker compose ps
 # 초기 시드 (필수 — 장비·층·계정 생성. 없으면 데이터가 버려지고 로그인 불가)
 docker compose exec django python manage.py seed     # --flush: DB 초기화 후 재시드
 
-# 스토리 시작
-curl -X POST http://localhost:8001/story/restart     # → {"status":"restarted"}
+# 스토리 시작 → {"status":"restarted"}
+curl -X POST http://localhost:8001/story/restart          # (Linux/macOS)
+curl.exe -X POST http://localhost:8001/story/restart      # (Windows PowerShell)
 ```
 
 #### ③ 화면 확인
@@ -300,8 +301,9 @@ kubectl exec deploy/django -- python manage.py seed    # --flush: DB 초기화 �
 # 새 터미널에서:  minikube tunnel   (sudo 비밀번호 입력 — 브라우저 접속에 필요)
 
 # 스토리 (두 터미널)
-kubectl port-forward deploy/fastapi 8001:8001          # 터미널 ①
-curl -X POST http://localhost:8001/story/restart       # 터미널 ②
+kubectl port-forward deploy/fastapi 8001:8001               # 터미널 ①
+curl -X POST http://localhost:8001/story/restart            # 터미널 ② (Linux/macOS)
+curl.exe -X POST http://localhost:8001/story/restart        # 터미널 ② (Windows PowerShell)
 ```
 
 #### ③ 화면 확인
