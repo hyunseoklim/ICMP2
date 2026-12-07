@@ -391,6 +391,13 @@ class WorkerLocationViewSet(viewsets.ModelViewSet):
             )
 
         worker   = get_object_or_404(Worker, pk=worker_id)
+
+        # 위치 수신 = 근무 중. deactivate_stale_workers(2분 무수신 → off_duty)의 짝.
+        # off_duty로 남으면 check_worker_in_geofence가 판정을 건너뛰어 위험구역에서도 'safe'가 된다.
+        if worker.current_state != 'on_duty':
+            worker.current_state = 'on_duty'
+            worker.save(update_fields=['current_state'])
+
         floor_id = request.data.get('floor_id')
         loc      = WorkerLocation.objects.create(
             worker   = worker,
