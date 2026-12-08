@@ -854,3 +854,5 @@ DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...     # 알람 이벤트 
 
 ## 기술문서
 [기술문서](./docs/기술문서.pdf)
+
+- [Leaflet 기반 실시간 산업안전 관제 화면 설계](./docs/leaflet-monitoring-map-design.md)
