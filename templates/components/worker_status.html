@@ -99,6 +99,16 @@
         document.getElementById('worker-safe').textContent    = stats.safe    + '명';
     }
 
+    // 지도(static/js/map/worker_sim.js)가 있는 페이지면 위치 이벤트 기반 갱신이 유일한 주체.
+    // 이 위젯은 초기값만 채우고 폴링하지 않는다. 지도가 없는 페이지에서만 30초 폴링을 유지한다.
+    function hasLiveSource() {
+        return typeof window.updateWorkerWidget === 'function';
+    }
+
+    function hasLiveMarkers() {
+        return hasLiveSource() && Object.keys(window.workerMarkers || {}).length > 0;
+    }
+
     function fetchWorkerStats() {
         fetch(API_URL)
             .then(res => {
@@ -109,18 +119,25 @@
                 // DRF 페이지네이션 대응 (results 키가 있으면 사용)
                 const workers = Array.isArray(data) ? data : (data.results || []);
                 const stats   = calcStats(workers);
-                updateLegend(stats);
-                renderChart(stats);
+                renderChart(stats);                 // 차트 객체 생성 (worker_sim.js는 기존 차트만 갱신)
+                if (hasLiveMarkers()) {
+                    window.updateWorkerWidget();    // 위치 데이터가 먼저 도착했으면 그 값을 유지
+                } else {
+                    updateLegend(stats);            // 초기값
+                }
             })
             .catch(err => console.error('[WorkerWidget] 데이터 로딩 실패:', err));
     }
 
     function init() {
         fetchWorkerStats();
-        setInterval(fetchWorkerStats, REFRESH_MS);
+        if (!hasLiveSource()) {
+            setInterval(fetchWorkerStats, REFRESH_MS);
+        }
     }
 
-    if (typeof Chart !== 'undefined') {
+    // worker_sim.js 로드 여부를 판단해야 하므로 페이지 스크립트가 모두 로드된 뒤 실행
+    if (document.readyState === 'complete') {
         init();
     } else {
         window.addEventListener('load', init);

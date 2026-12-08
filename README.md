@@ -9,16 +9,16 @@
 1. [프로젝트 개요](#프로젝트-개요)
 2. [기술 스택](#기술-스택)
 3. [시스템 아키텍처](#시스템-아키텍처)
-4. [디렉터리 구조](#디렉터리-구조)
-5. [주요 기능](#주요-기능)
+4. [설치 및 실행](#설치-및-실행)
+5. [디렉터리 구조](#디렉터리-구조)
 6. [데이터 흐름](#데이터-흐름)
-7. [WebSocket 채널](#websocket-채널)
-8. [API 엔드포인트](#api-엔드포인트)
-9. [설치 및 실행](#설치-및-실행)
+7. [주요 기능](#주요-기능)
+8. [WebSocket 채널](#websocket-채널)
+9. [API 엔드포인트](#api-엔드포인트)
 10. [테스트](#테스트)
 11. [환경 설정](#환경-설정)
 12. [앱별 설명](#앱별-설명)
-13. [기술문서](./기술문서.pdf)
+13. [기술문서](./docs/기술문서.pdf)
 
 ---
 
@@ -68,46 +68,6 @@ DRF 3.16.0          REST API 프레임워크
 ---
 
 ## 시스템 아키텍처
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│               FastAPI 서버 (:8001)                            │
-│  가짜 센서값 생성 (60초 간격)                                     │
-│  가스 9종 / 전력 34채널 (장비 3대) / 작업자 위치 5명                 │
-└──────────────────┬───────────────────────────────────────────┘
-                   │ 가스: Celery 태스크 직접 큐잉 (ingest_gas_task → Redis)
-                   │ 전력·위치·노드: HTTP POST (REST API)
-                   ▼
-┌──────────────────────────────────────────────────────────────┐
-│     Django + Daphne ASGI (:8000) / Celery Worker (가스)       │
-│  ① 데이터 수신 → DB 저장 (PostgreSQL)                           │
-│  ② 임계값 비교 + 지오펜스 판단                                     │
-│  ③ AI 분석: Isolation Forest(동기) / ARIMA(forecast 큐)         │
-│  ④ AlarmEvent 생성 (5분 중복 방지)                               │
-│  ⑤ channel_layer.group_send() → Redis                        │
-│  ⑥ Celery 태스크 위임 (알람 발송 등)                              │
-└──────────────────┬───────────────────────────────────────────┘
-       ┌───────────┤────────────────────────────┐
-       │           │                            │
-  WebSocket    Redis :6379               Celery Workers
-  (ws://)   (Channel Layer +          ┌─ worker (default)
-       │     Pub/Sub + Broker)        ├─ forecast (AI 예측)
-       ▼                              └─ events (Floor/FloorGrid 치수 변경, IndexGrid 재생성 시)
-┌──────────────────┐          Celery Beat
-│  프론트엔드         │            ├─ 누락 장비 감지 (1분)
-│  Chart.js        │            └─ 데이터 보존 (매일 03:00)
-│  Leaflet         │
-│  WebSocket 수신   │
-└──────────────────┘
-
-┌──────────────────────────────────────────────────────────────┐
-│            모니터링 스택                                        │
-│  Prometheus (:9090) ← Django / FastAPI / Redis / PostgreSQL  │
-│                     ← Pushgateway (Celery worker 메트릭, K8s)  │
-│  Alertmanager (:9093) ← Prometheus 알림 라우팅                  │
-│  Grafana (:3000) ← 메트릭 대시보드                               │
-└──────────────────────────────────────────────────────────────┘
-```
 
 ```mermaid
 flowchart TB
@@ -172,167 +132,207 @@ flowchart TB
 
 ---
 
-## 디렉터리 구조
+## 설치 및 실행
 
+### 사전 요구사항
+
+- Docker + Docker Compose (권장)
+- 또는 Python 3.10+ + Redis 7.x (로컬 실행 시)
+
+### Docker Compose 실행 (권장)
+
+```bash
+# 저장소 클론
+git clone https://github.com/jucicoola/Industrial_safety_monitoring_platform.git
+cd Industrial_safety_monitoring_platform
+
+# 환경 변수 파일 작성 (로컬 데모용 기본값이 들어 있어 수정 없이 사용 가능)
+cp .env.example .env
+
+# Alertmanager 설정 파일 작성 (없으면 alertmanager 컨테이너 기동 실패)
+cp alertmanager/alertmanager.yml.example alertmanager/alertmanager.yml
+
+# 전체 스택 실행
+# (PostgreSQL, Redis, Django, FastAPI, Celery workers, Prometheus, Grafana, Alertmanager)
+docker compose up --build
 ```
-ICMP2/
-├── config/                 # Django 프로젝트 설정
-│   ├── settings.py
-│   ├── urls.py
-│   ├── asgi.py             # Daphne ASGI 진입점
-│   ├── celery.py           # Celery 앱 + Beat 스케줄
-│   └── wsgi.py
-│
-├── accounts/               # 사용자 인증 및 권한
-├── facilities/             # 시설·층·지오펜스·작업자 위치
-│   ├── services/           # geofence_checker, 그리드 생성·검증·좌표 변환
-│   ├── repositories/       # IndexGrid 읽기/쓰기
-│   ├── signals.py          # Floor/FloorGrid 변경 감지 → Celery 태스크 큐잉
-│   └── tasks.py            # handle_floor_grid_changed / handle_floor_dimensions_changed (events 큐)
-├── monitoring/             # 가스·전력 센서 및 임계값 관리
-│   ├── ai/                 # Isolation Forest(이상 탐지) + ARIMA(예측) 모듈 (가스·전력)
-│   └── anomaly/            # Z-Score / 슬라이딩 윈도우 / Change Point
-├── alerts/                 # 알람 규칙 및 이벤트 라이프사이클
-│   └── tasks.py            # 가스 인제스트(ingest_gas_task)·ARIMA 예측·알람 발송·누락 감지·보존 정책 (Celery)
-├── dashboard/              # 관제 대시보드 위젯·레이아웃
-├── safety/                 # 안전 체크리스트 및 VR 교육
-├── manager/                # 보고서 및 관리 기능
-├── core/                   # 공통 모델·유틸리티
-│   └── management/commands/seed.py   # 통합 시드 데이터 생성 (--flush / --section)
-│
-├── fastapi_app/            # 가짜 데이터 생성 서버 (FastAPI)
-│   ├── main.py             # FastAPI 앱 + 데이터 루프
-│   ├── fake_data.py        # 가스·전력·위치 더미 데이터 생성 함수
-│   ├── routers/            # gas / power 라우터 (Phase 5 placeholder, 미구현)
-│   ├── ai_engine/          # AI 모델 학습·검증·시나리오 생성용 (라이브 파이프라인 미연동)
-│   │   ├── common/         # 공통 모듈 (Z-Score, ARIMA, IForest, Change Point)
-│   │   ├── gas/            # 가스 이상 탐지·예측 (학습 스크립트용)
-│   │   ├── power/          # 전력 이상 탐지·예측 (학습 스크립트용)
-│   │   └── generator/      # 시나리오 기반 데이터 생성기
-│   ├── adapters/           # ORM ↔ 데이터 변환
-│   └── sender.py           # Django REST API 비동기 POST 클라이언트 (httpx)
-│
-├── prometheus/             # Prometheus 설정 + 알림 규칙
-├── alertmanager/           # Alertmanager 설정
-├── grafana/                # Grafana 대시보드 프로비저닝
-├── k8s/                    # Kubernetes 매니페스트
-│
-├── static/
-│   ├── css/
-│   │   ├── facility/       # 시설·지도 화면 스타일
-│   │   └── map/
-│   └── js/
-│       ├── map/            # Leaflet 지도 관련 JS
-│       ├── admin/          # 관리자 화면 JS
-│       ├── common/         # 공통 유틸
-│       └── websocket.js
-│
-├── templates/              # Django HTML 템플릿
-├── media/                  # 업로드 파일 (도면 이미지 등)
-├── docker-compose.yml      # 전체 스택 (DB, Redis, Django, FastAPI, Celery, 모니터링)
-├── Dockerfile
-├── Dockerfile.fastapi
-├── entrypoint.sh
-├── setup.sh                # 초기 환경 설정 스크립트
-├── k6_icmp2_test.js        # k6 부하 테스트 스크립트
-├── manage.py
-└── requirements.txt
+
+| 서비스 | 주소 |
+|---|---|
+| Django (관제 화면) | http://localhost:8000 |
+| FastAPI (AI 엔진) | http://localhost:8001 |
+| Prometheus | http://localhost:9090 |
+| Grafana | http://localhost:3000 |
+| Alertmanager | http://localhost:9093 |
+
+### 로컬 직접 실행
+
+```bash
+# 가상환경 생성 및 의존성 설치
+python -m venv venv
+source venv/bin/activate        # Windows: venv\Scripts\activate
+pip install -r requirements.txt
+
+# DB 마이그레이션
+python manage.py migrate
+
+# 초기 시드 데이터 생성 (필수 — 장비·층·계정 생성)
+python manage.py seed              # 전체 시드 (--flush: DB 초기화 후, --section: 부분 시드)
+```
+
+서버 5개를 **각각 별도 터미널**에서 실행합니다.
+
+```bash
+# 터미널 1 — Redis
+redis-server
+
+# 터미널 2 — Django (Daphne ASGI)
+python manage.py runserver
+
+# 터미널 3 — FastAPI (가짜 데이터 + AI 분석)
+uvicorn fastapi_app.main:app --host 0.0.0.0 --port 8001 --reload
+
+# 터미널 4 — Celery Worker (default + forecast + events 큐 통합 처리)
+celery -A config worker -Q celery,forecast,events --loglevel=info
+# Docker Compose에서는 큐별로 worker 3개 분리 실행 (celery / celery-forecast / celery-events)
+
+# 터미널 5 — Celery Beat (스케줄러)
+celery -A config beat --loglevel=info
 ```
 
 ---
 
-## 주요 기능
+## 실행 매뉴얼
 
-### 1. 실시간 가스 센서 모니터링
+빈 상태에서 `git clone`만 받은 사람이 처음부터 끝까지 따라 할 수 있는 실행 절차입니다.
+**방법 A(Docker Compose)** 가 가장 간단하며, **방법 B(Kubernetes/minikube)** 는 ingress·HPA 등
+운영에 가까운 환경을 재현합니다. 둘 다 마지막에 `fastapi_app/fake_data2.py`의
+통합 검증 **스토리**(1회 ≈ 21분)를 재생합니다.
 
-- 9종 가스 (CO, H₂S, CO₂, O₂, NO₂, SO₂, O₃, NH₃, VOC) 60초 주기 수신
-- 임계값 초과 시 자동 알람 생성 (`ThresholdPolicy`(DB) 우선, 없으면 `DEFAULT_THRESHOLDS` 폴백)
-- O₂는 역방향 판단 (낮을수록 위험: 16% 미만 → 위험, 16~18% → 경고, 23.5% 초과 → 경고·기준 미정 임시 처리)
+> 스토리 속도는 `STORY_TICK_SECONDS`(초, 기본 2)를 **낮추면**(예: `0.5`) 빨라집니다(값이 작을수록 빠름).
+> - 방법 A: `.env`에 `STORY_TICK_SECONDS=0.5` 추가 후 `docker compose up -d fastapi`
+> - 방법 B: [k8s/05-fastapi.yaml](k8s/05-fastapi.yaml#L34) 34번째 줄 `value` 수정 후 `kubectl apply -f k8s/05-fastapi.yaml`
+> 호스트에 Python·`pip install`은 불필요합니다 — 의존성은 이미지 빌드 시 컨테이너 안에 설치됩니다.
 
-| 가스 | 경고 임계값 | 위험 임계값 |
+---
+
+### 방법 A · Docker Compose
+
+#### ① 준비 — 받기 · 빌드 · 기동
+
+```bash
+# 코드 받기
+git clone https://github.com/jucicoola/Industrial_safety_monitoring_platform.git
+cd Industrial_safety_monitoring_platform
+
+# .env 생성 (로컬 데모용 기본값이 들어 있어 수정 없이 사용 가능)
+cp .env.example .env
+
+# Alertmanager 설정 파일 생성 (없으면 alertmanager 컨테이너 기동 실패)
+cp alertmanager/alertmanager.yml.example alertmanager/alertmanager.yml
+
+# 전체 스택 빌드 + 기동 (최초 빌드는 수 분 소요)
+docker compose up -d --build
+
+# 기동 확인 — django가 (healthy) 되면 준비 완료
+docker compose ps
+```
+
+#### ② 실행 — 시드 · 스토리
+
+```bash
+# 초기 시드 (필수 — 장비·층·계정 생성. 없으면 데이터가 버려지고 로그인 불가)
+docker compose exec django python manage.py seed     # --flush: DB 초기화 후 재시드
+
+# 스토리 시작 → {"status":"restarted"}
+curl -X POST http://localhost:8001/story/restart          # (Linux/macOS)
+curl.exe -X POST http://localhost:8001/story/restart      # (Windows PowerShell)
+```
+
+#### ③ 화면 확인
+
+| 화면 | 주소 | 로그인 |
 |---|---|---|
-| CO | 25 ppm | 200 ppm |
-| H₂S | 10 ppm | 15 ppm |
-| CO₂ | 1,000 ppm | 5,000 ppm |
-| O₂ | 16~18% 또는 23.5% 초과 | < 16% |
+| 메인 관제 | http://localhost:8000 | `admin` / `admin1234!` (seed 계정) |
+| Grafana | http://localhost:3000 | `admin` / `admin` (Grafana 기본) |
 
-### 2. 전력 채널 모니터링
+---
 
-- 32개 채널 (PWR-001 16채널 / PWR-002 8채널 / PWR-003 8채널) 실시간 전류·전압·전력 수신
-- 정격 대비 부하율로 위험 판단: 75% 이상 → 위험, 50~75% → 경고
-- 통신 오류(-1) 및 OFF 상태 자동 감지
+### 방법 B · Kubernetes (minikube)
 
-### 3. 작업자 위치 추적 + 지오펜스
+**사전 요구사항:** Docker Desktop(실행 중) · kubectl · minikube
 
-- 5명 작업자 위치 60초 주기 업데이트 (±2m 상태 기반 이동)
-- 지오펜스 판단:
-  - **원형:** 거리 공식으로 내부 판단
-  - **다각형:** 레이 캐스팅 알고리즘
-  - 우선순위: 위험(danger) > 경고(warning) > 안전(safe)
-- 오프듀티 작업자는 지오펜스 판단 생략
+#### ① 준비 — 받기 · 클러스터 · 빌드 · 배포
 
-### 4. 자동 지오펜스 생성
+```bash
+# 코드 받기
+git clone https://github.com/jucicoola/Industrial_safety_monitoring_platform.git
+cd Industrial_safety_monitoring_platform
 
-- 가스 임계값 초과 시 해당 센서 주변에 원형 위험 구역 자동 생성
-  - 위험 수준: 반경 5.0m
-  - 경고 수준: 반경 3.0m
-- 가스 정상화 시 자동 비활성화
-- 이름 형식: `[자동] {센서명}`
+# minikube 기동 + ingress (icmp2.local 라우팅에 필수)
+minikube start --cpus=4 --memory=8g
+minikube addons enable ingress
 
-### 5. 알람 이벤트 관리
+# 네임스페이스 컨텍스트 (이후 -n icmp2 생략)
+kubectl config set-context --current --namespace=icmp2
 
-알람 규칙 타입 5종:
+# 이미지 2종 빌드 (minikube 데몬에 직접 — IfNotPresent라 로컬 이미지 사용)
+eval $(minikube -p minikube docker-env)
+docker build -t icmp2-django:latest  -f Dockerfile .
+docker build -t icmp2-fastapi:latest -f Dockerfile.fastapi .
 
-| RuleType | 설명 |
-|---|---|
-| `threshold` | 임계값 초과 |
-| `missing` | 데이터 누락 (1분 주기 감지) |
-| `power` | 전력 이상 |
-| `ai` | Isolation Forest 이상 탐지 |
-| `forecast` | ARIMA 예측 경보 |
+# 전체 배포 (00-namespace 포함 전부)
+kubectl apply -f k8s/
 
-- 이벤트 상태 라이프사이클: `open → acknowledged → closed`
-- **중복 방지:** 동일 디바이스 5분 이내 열린 이벤트 존재 시 신규 생성 안 함
-- 이력 추적: 상태 변경마다 `EventHistory` 기록
+# 기동 대기 (postgres 준비 전 django CrashLoopBackOff은 자동 복구되므로 통과까지 대기)
+for d in django fastapi celery-default celery-beat celery-events celery-forecast; do
+  kubectl rollout status deploy/$d
+done
+```
 
-### 6. AI 이상 탐지 · 예측 경보
+#### ② 실행 — 시드 · 도메인 · 스토리
 
-- **Isolation Forest:** 가스 센서 9채널의 다변량 이상값 실시간 탐지 (전력 IF는 현재 비활성 — Phase D 결정)
-- **ARIMA:** 가스·전력 시계열 기반 단기 예측 → 임계 도달 예상 시 예측 경보 발생 (forecast 전용 큐)
-- **Z-Score / 슬라이딩 윈도우 / Change Point Detection:** 보조 이상 징후 판단
-- AI 탐지 결과는 `AlarmEvent`(`severity: anomaly / predictive_warning`)로 생성
+```bash
+# 초기 시드 (필수)
+kubectl exec deploy/django -- python manage.py seed    # --flush: DB 초기화 후 재시드
 
-### 7. Celery 비동기 처리
+# hosts에 한 줄 추가:  127.0.0.1   icmp2.local
+#   Linux/WSL/macOS: /etc/hosts   |   Windows: C:\Windows\System32\drivers\etc\hosts (관리자)
+# 새 터미널에서:  minikube tunnel   (sudo 비밀번호 입력 — 브라우저 접속에 필요)
 
-| 태스크 | 큐 | 주기 |
+# 스토리 (두 터미널)
+kubectl port-forward deploy/fastapi 8001:8001               # 터미널 ①
+curl -X POST http://localhost:8001/story/restart            # 터미널 ② (Linux/macOS)
+curl.exe -X POST http://localhost:8001/story/restart        # 터미널 ② (Windows PowerShell)
+```
+
+#### ③ 화면 확인
+
+| 화면 | 주소 | 로그인 |
 |---|---|---|
-| 가스 데이터 인제스트 (`ingest_gas_task`) | default | FastAPI 발행 (60초) |
-| 알람 이벤트 발송 (Slack / Discord / WebSocket) | default | 이벤트 트리거 시 |
-| AI ARIMA 예측 (가스 / 전력) | forecast | 데이터 수신 시 |
-| 누락 장비 감지 | default | 60초 |
-| 시설 이벤트 처리 (IndexGrid 재생성·캐시 무효화) | events | Floor/FloorGrid 변경 시 |
-| 데이터 보존 정책 실행 | default | 매일 03:00 |
+| 메인 관제 | http://icmp2.local | `admin` / `admin1234!` (seed 계정) |
+| Grafana | http://icmp2.local/grafana | `admin` / `admin` (Grafana 기본) |
 
-### 8. 알림 발송 (Slack / Discord)
+---
 
-- `AlarmPolicy` + `NotificationTemplate`으로 채널별 메시지 포맷 관리
-- `AlarmSendHistory`에 발송 결과(성공/실패/지연) 기록
-- 폴백 템플릿 내장 → DB 레코드 없어도 동작
+### (선택) 검증
 
-### 9. 관제 대시보드
+```bash
+# 방법 A
+docker compose logs celery        | grep "가스 IF 모델 로드"           # IF 모델 로드
+docker compose logs fastapi       | grep "STORY 모드"                 # 스토리 진행
 
-- WebSocket 수신으로 새로고침 없이 차트 실시간 갱신
-- Leaflet 지도: 공장 도면 기반 커스텀 CRS (픽셀↔미터 직접 매핑)
-- 레이어 분리: 작업자 / 장비 / 가스센서 / 전력장치 / 지오펜스 / 그리드
+# 방법 B
+kubectl logs deploy/celery-default | grep "가스 IF 모델 로드"           # IF 모델 로드
+kubectl logs deploy/celery-beat    | grep deactivate-stale-geofences   # geofence sweep
+kubectl logs deploy/fastapi        | grep "STORY 모드"                 # 스토리 진행
+```
 
-### 10. Prometheus + Grafana 모니터링
+---
 
-- Django / FastAPI 요청 메트릭 (`django-prometheus`, `prometheus-fastapi-instrumentator`)
-- Redis 큐 적체 메트릭 (`redis-exporter`)
-- PostgreSQL 메트릭 (`postgres-exporter`)
-- 커스텀 메트릭: 알람 이벤트 건수, AI 예측 처리 시간, Celery 태스크 완료 건수
-- Celery worker 메트릭: 단명 worker 프로세스라 직접 스크랩 대신 태스크 완료 시 **Pushgateway**로 push (`PUSHGATEWAY_URL` 설정 시 동작 — 현재 K8s 환경에만 배포)
-- Alertmanager를 통한 임계 알림 라우팅 (시스템 장애 → Discord)
+## 디렉터리 구조
+
+프로젝트 전체 디렉터리 구조는 [docs/directory-structure.md](./docs/directory-structure.md)에서 확인할 수 있습니다.
 
 ---
 
@@ -503,6 +503,101 @@ sequenceDiagram
 
 ---
 
+## 주요 기능
+
+### 1. 실시간 가스 센서 모니터링
+
+- 9종 가스 (CO, H₂S, CO₂, O₂, NO₂, SO₂, O₃, NH₃, VOC) 60초 주기 수신
+- 임계값 초과 시 자동 알람 생성 (`ThresholdPolicy`(DB) 우선, 없으면 `DEFAULT_THRESHOLDS` 폴백)
+- O₂는 역방향 판단 (낮을수록 위험: 16% 미만 → 위험, 16~18% → 경고, 23.5% 초과 → 경고·기준 미정 임시 처리)
+
+| 가스 | 경고 임계값 | 위험 임계값 |
+|---|---|---|
+| CO | 25 ppm | 200 ppm |
+| H₂S | 10 ppm | 15 ppm |
+| CO₂ | 1,000 ppm | 5,000 ppm |
+| O₂ | 16~18% 또는 23.5% 초과 | < 16% |
+
+### 2. 전력 채널 모니터링
+
+- 32개 채널 (PWR-001 16채널 / PWR-002 8채널 / PWR-003 8채널) 실시간 전류·전압·전력 수신
+- 정격 대비 부하율로 위험 판단: 75% 이상 → 위험, 50~75% → 경고
+- 통신 오류(-1) 및 OFF 상태 자동 감지
+
+### 3. 작업자 위치 추적 + 지오펜스
+
+- 5명 작업자 위치 60초 주기 업데이트 (±2m 상태 기반 이동)
+- 지오펜스 판단:
+  - **원형:** 거리 공식으로 내부 판단
+  - **다각형:** 레이 캐스팅 알고리즘
+  - 우선순위: 위험(danger) > 경고(warning) > 안전(safe)
+- 오프듀티 작업자는 지오펜스 판단 생략
+
+### 4. 자동 지오펜스 생성
+
+- 가스 임계값 초과 시 해당 센서 주변에 원형 위험 구역 자동 생성
+  - 위험 수준: 반경 5.0m
+  - 경고 수준: 반경 3.0m
+- 가스 정상화 시 자동 비활성화
+- 이름 형식: `[자동] {센서명}`
+
+### 5. 알람 이벤트 관리
+
+알람 규칙 타입 5종:
+
+| RuleType | 설명 |
+|---|---|
+| `threshold` | 임계값 초과 |
+| `missing` | 데이터 누락 (1분 주기 감지) |
+| `power` | 전력 이상 |
+| `ai` | Isolation Forest 이상 탐지 |
+| `forecast` | ARIMA 예측 경보 |
+
+- 이벤트 상태 라이프사이클: `open → acknowledged → closed`
+- **중복 방지:** 동일 디바이스 5분 이내 열린 이벤트 존재 시 신규 생성 안 함
+- 이력 추적: 상태 변경마다 `EventHistory` 기록
+
+### 6. AI 이상 탐지 · 예측 경보
+
+- **Isolation Forest:** 가스 센서 9채널의 다변량 이상값 실시간 탐지 (전력 IF는 현재 비활성 — Phase D 결정)
+- **ARIMA:** 가스·전력 시계열 기반 단기 예측 → 임계 도달 예상 시 예측 경보 발생 (forecast 전용 큐)
+- **Z-Score / 슬라이딩 윈도우 / Change Point Detection:** 보조 이상 징후 판단
+- AI 탐지 결과는 `AlarmEvent`(`severity: anomaly / predictive_warning`)로 생성
+
+### 7. Celery 비동기 처리
+
+| 태스크 | 큐 | 주기 |
+|---|---|---|
+| 가스 데이터 인제스트 (`ingest_gas_task`) | default | FastAPI 발행 (60초) |
+| 알람 이벤트 발송 (Slack / Discord / WebSocket) | default | 이벤트 트리거 시 |
+| AI ARIMA 예측 (가스 / 전력) | forecast | 데이터 수신 시 |
+| 누락 장비 감지 | default | 60초 |
+| 시설 이벤트 처리 (IndexGrid 재생성·캐시 무효화) | events | Floor/FloorGrid 변경 시 |
+| 데이터 보존 정책 실행 | default | 매일 03:00 |
+
+### 8. 알림 발송 (Slack / Discord)
+
+- `AlarmPolicy` + `NotificationTemplate`으로 채널별 메시지 포맷 관리
+- `AlarmSendHistory`에 발송 결과(성공/실패/지연) 기록
+- 폴백 템플릿 내장 → DB 레코드 없어도 동작
+
+### 9. 관제 대시보드
+
+- WebSocket 수신으로 새로고침 없이 차트 실시간 갱신
+- Leaflet 지도: 공장 도면 기반 커스텀 CRS (픽셀↔미터 직접 매핑)
+- 레이어 분리: 작업자 / 장비 / 가스센서 / 전력장치 / 지오펜스 / 그리드
+
+### 10. Prometheus + Grafana 모니터링
+
+- Django / FastAPI 요청 메트릭 (`django-prometheus`, `prometheus-fastapi-instrumentator`)
+- Redis 큐 적체 메트릭 (`redis-exporter`)
+- PostgreSQL 메트릭 (`postgres-exporter`)
+- 커스텀 메트릭: 알람 이벤트 건수, AI 예측 처리 시간, Celery 태스크 완료 건수
+- Celery worker 메트릭: 단명 worker 프로세스라 직접 스크랩 대신 태스크 완료 시 **Pushgateway**로 push (`PUSHGATEWAY_URL` 설정 시 동작 — 현재 K8s 환경에만 배포)
+- Alertmanager를 통한 임계 알림 라우팅 (시스템 장애 → Discord)
+
+---
+
 ## WebSocket 채널
 
 층(floor) 단위 채널 3개와 전역 알람 채널 1개로 분리됩니다.
@@ -592,193 +687,6 @@ POST /facilities/api/worker-locations/dummy/
   "type": "sensor.update",
   "data": { "device_uid": "GAS-001", "co": 18.4, "danger_level": "normal" }
 }
-```
-
----
-
-## 설치 및 실행
-
-### 사전 요구사항
-
-- Docker + Docker Compose (권장)
-- 또는 Python 3.10+ + Redis 7.x (로컬 실행 시)
-
-### Docker Compose 실행 (권장)
-
-```bash
-# 저장소 클론
-git clone <repo-url>
-cd ICMP2
-
-# 환경 변수 파일 작성
-cp .env.example .env   # DB_USER, DB_PASSWORD, DB_NAME, REDIS_HOST 등 설정
-
-# 전체 스택 실행
-# (PostgreSQL, Redis, Django, FastAPI, Celery workers, Prometheus, Grafana, Alertmanager)
-docker compose up --build
-```
-
-| 서비스 | 주소 |
-|---|---|
-| Django (관제 화면) | http://localhost:8000 |
-| FastAPI (AI 엔진) | http://localhost:8001 |
-| Prometheus | http://localhost:9090 |
-| Grafana | http://localhost:3000 |
-| Alertmanager | http://localhost:9093 |
-
-### 로컬 직접 실행
-
-```bash
-# 가상환경 생성 및 의존성 설치
-python -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-
-# DB 마이그레이션
-python manage.py migrate
-
-# (선택) 초기 시드 데이터 생성
-python manage.py seed              # 전체 시드 (--flush: DB 초기화 후, --section: 부분 시드)
-```
-
-서버 5개를 **각각 별도 터미널**에서 실행합니다.
-
-```bash
-# 터미널 1 — Redis
-redis-server
-
-# 터미널 2 — Django (Daphne ASGI)
-python manage.py runserver
-
-# 터미널 3 — FastAPI (가짜 데이터 + AI 분석)
-uvicorn fastapi_app.main:app --host 0.0.0.0 --port 8001 --reload
-
-# 터미널 4 — Celery Worker (default + forecast + events 큐 통합 처리)
-celery -A config worker -Q celery,forecast,events --loglevel=info
-# Docker Compose에서는 큐별로 worker 3개 분리 실행 (celery / celery-forecast / celery-events)
-
-# 터미널 5 — Celery Beat (스케줄러)
-celery -A config beat --loglevel=info
-```
-
----
-
-## 실행 매뉴얼
-
-빈 상태에서 `git clone`만 받은 사람이 처음부터 끝까지 따라 할 수 있는 실행 절차입니다.
-**방법 A(Docker Compose)** 가 가장 간단하며, **방법 B(Kubernetes/minikube)** 는 ingress·HPA 등
-운영에 가까운 환경을 재현합니다. 둘 다 마지막에 `fastapi_app/fake_data2.py`의
-통합 검증 **스토리**(1회 ≈ 21분)를 재생합니다.
-
-> 스토리 속도는 [k8s/05-fastapi.yaml](k8s/05-fastapi.yaml#L34) 34번째 줄 `STORY_TICK_SECONDS`
-> `value`를 **낮추면**(예: `"0.5"`) 빨라집니다(값이 작을수록 빠름).
-> 호스트에 Python·`pip install`은 불필요합니다 — 의존성은 이미지 빌드 시 컨테이너 안에 설치됩니다.
-
----
-
-### 방법 A · Docker Compose
-
-#### ① 준비 — 받기 · 빌드 · 기동
-
-```bash
-# 코드 받기
-git clone <repo-url> && cd ICMP2 && git checkout dev
-
-# .env 생성 후 빈 값 채우기 (DJANGO_SECRET_KEY·DB_PASSWORD는 반드시 입력)
-cp .env.example .env
-
-# 전체 스택 빌드 + 기동 (최초 빌드는 수 분 소요)
-docker compose up -d --build
-
-# 기동 확인 — django가 (healthy) 되면 준비 완료
-docker compose ps
-```
-
-#### ② 실행 — 시드 · 스토리
-
-```bash
-# 초기 시드 (필수 — 장비·층·계정 생성. 없으면 데이터가 버려지고 로그인 불가)
-docker compose exec django python manage.py seed     # --flush: DB 초기화 후 재시드
-
-# 스토리 시작
-curl -X POST http://localhost:8001/story/restart     # → {"status":"restarted"}
-```
-
-#### ③ 화면 확인
-
-| 화면 | 주소 | 로그인 |
-|---|---|---|
-| 메인 관제 | http://localhost:8000 | `admin` / `admin1234!` (seed 계정) |
-| Grafana | http://localhost:3000 | `admin` / `admin` (Grafana 기본) |
-
----
-
-### 방법 B · Kubernetes (minikube)
-
-**사전 요구사항:** Docker Desktop(실행 중) · kubectl · minikube
-
-#### ① 준비 — 받기 · 클러스터 · 빌드 · 배포
-
-```bash
-# 코드 받기
-git clone <repo-url> && cd ICMP2 && git checkout dev
-
-# minikube 기동 + ingress (icmp2.local 라우팅에 필수)
-minikube start --cpus=4 --memory=8g
-minikube addons enable ingress
-
-# 네임스페이스 컨텍스트 (이후 -n icmp2 생략)
-kubectl config set-context --current --namespace=icmp2
-
-# 이미지 2종 빌드 (minikube 데몬에 직접 — IfNotPresent라 로컬 이미지 사용)
-eval $(minikube -p minikube docker-env)
-docker build -t icmp2-django:latest  -f Dockerfile .
-docker build -t icmp2-fastapi:latest -f Dockerfile.fastapi .
-
-# 전체 배포 (00-namespace 포함 전부)
-kubectl apply -f k8s/
-
-# 기동 대기 (postgres 준비 전 django CrashLoopBackOff은 자동 복구되므로 통과까지 대기)
-for d in django fastapi celery-default celery-beat celery-events celery-forecast; do
-  kubectl rollout status deploy/$d
-done
-```
-
-#### ② 실행 — 시드 · 도메인 · 스토리
-
-```bash
-# 초기 시드 (필수)
-kubectl exec deploy/django -- python manage.py seed    # --flush: DB 초기화 후 재시드
-
-# hosts에 한 줄 추가:  127.0.0.1   icmp2.local
-#   Linux/WSL/macOS: /etc/hosts   |   Windows: C:\Windows\System32\drivers\etc\hosts (관리자)
-# 새 터미널에서:  minikube tunnel   (sudo 비밀번호 입력 — 브라우저 접속에 필요)
-
-# 스토리 (두 터미널)
-kubectl port-forward deploy/fastapi 8001:8001          # 터미널 ①
-curl -X POST http://localhost:8001/story/restart       # 터미널 ②
-```
-
-#### ③ 화면 확인
-
-| 화면 | 주소 | 로그인 |
-|---|---|---|
-| 메인 관제 | http://icmp2.local | `admin` / `admin1234!` (seed 계정) |
-| Grafana | http://icmp2.local/grafana | `admin` / `admin` (Grafana 기본) |
-
----
-
-### (선택) 검증
-
-```bash
-# 방법 A
-docker compose logs celery        | grep "가스 IF 모델 로드"           # IF 모델 로드
-docker compose logs fastapi       | grep "STORY 모드"                 # 스토리 진행
-
-# 방법 B
-kubectl logs deploy/celery-default | grep "가스 IF 모델 로드"           # IF 모델 로드
-kubectl logs deploy/celery-beat    | grep deactivate-stale-geofences   # geofence sweep
-kubectl logs deploy/fastapi        | grep "STORY 모드"                 # 스토리 진행
 ```
 
 ---
@@ -945,4 +853,6 @@ DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...     # 알람 이벤트 
 
 
 ## 기술문서
-[기술문서](./기술문서.pdf)
+[기술문서](./docs/기술문서.pdf)
+
+- [Leaflet 기반 실시간 산업안전 관제 화면 설계](./docs/leaflet-monitoring-map-design.md)
