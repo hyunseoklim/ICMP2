@@ -4,7 +4,13 @@
 
 관제자가 작업자의 위험구역 진입을 늦게 확인하지 않도록, 위치 데이터와 화면 갱신에 드는 비용을 줄이는 것을 목표로 함. 이를 위해 **데이터 단순화, 연산 단순화, 데이터 분리**를 설계 방향으로 삼음.
 
-<img width="1774" height="887" alt="image" src="https://github.com/user-attachments/assets/9984defe-176e-4084-b859-a6244a3754fe" />
+
+<p align="center">
+  <img src="./docs/images/monitoring-layers.png"
+       alt="작업자 위치, 위험구역, 센서 데이터가 서버를 거쳐 개별 Leaflet 레이어에 반영되고 하나의 관제 지도로 합쳐지는 과정"
+       width="800">
+</p>
+
 
 
 ## 전제조건
