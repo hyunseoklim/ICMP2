@@ -69,66 +69,7 @@ DRF 3.16.0          REST API 프레임워크
 
 ## 시스템 아키텍처
 
-```mermaid
-flowchart TB
-    FA["<b>FastAPI 서버 (:8001)</b><br/>가짜 센서값 생성 (60초 간격)<br/>가스 9종 / 전력 34채널 (장비 3대) / 작업자 위치 5명"]
-
-    subgraph CORE["Django + Daphne ASGI (:8000) / Celery Worker (가스)"]
-        direction TB
-        S1["① 데이터 수신 → DB 저장 (PostgreSQL)"]
-        S2["② 임계값 비교 + 지오펜스 판단"]
-        S3["③ AI 분석: Isolation Forest(동기) / ARIMA(forecast 큐)"]
-        S4["④ AlarmEvent 생성 (5분 중복 방지)"]
-        S5["⑤ channel_layer.group_send() → Redis"]
-        S6["⑥ Celery 태스크 위임 (알람 발송 등)"]
-        S1 --> S2 --> S3 --> S4 --> S5 --> S6
-    end
-
-    DB[("PostgreSQL")]
-    REDIS[("Redis :6379<br/>Channel Layer + Pub/Sub + Broker")]
-
-    subgraph WORKERS["Celery Workers"]
-        W1["worker (default)"]
-        W2["forecast (AI 예측)"]
-        W3["events (Floor/FloorGrid 치수 변경,<br/>IndexGrid 재생성 시)"]
-    end
-
-    subgraph BEAT["Celery Beat"]
-        B1["누락 장비 감지 (1분)"]
-        B2["데이터 보존 (매일 03:00)"]
-    end
-
-    subgraph FE["프론트엔드"]
-        F1["Chart.js"]
-        F2["Leaflet"]
-        F3["WebSocket 수신"]
-    end
-
-    FA -- "가스: Celery 태스크 직접 큐잉<br/>(ingest_gas_task → Redis)" --> REDIS
-    REDIS -- "ingest_gas_task" --> CORE
-    FA -- "전력·위치·노드: HTTP POST (REST API)" --> CORE
-    CORE --> DB
-    CORE --> REDIS
-    CORE -- "WebSocket (ws://)" --> FE
-    REDIS --> WORKERS
-    BEAT --> REDIS
-
-    subgraph MON["모니터링 스택"]
-        PROM["Prometheus (:9090)"]
-        PG["Pushgateway<br/>(Celery worker 메트릭, K8s)"]
-        AM["Alertmanager (:9093)<br/>알림 라우팅"]
-        GF["Grafana (:3000)<br/>메트릭 대시보드"]
-    end
-
-    CORE -. 메트릭 .-> PROM
-    FA -. 메트릭 .-> PROM
-    REDIS -. 메트릭 .-> PROM
-    DB -. 메트릭 .-> PROM
-    WORKERS -. push .-> PG
-    PG -.-> PROM
-    PROM --> AM
-    PROM --> GF
-```
+![시스템 아키텍처](docs/images/system-architecture.png)
 
 ---
 
