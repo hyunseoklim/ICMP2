@@ -3,11 +3,10 @@
 [← README로 돌아가기](../README.md)
 
 관제자가 작업자의 위험구역 진입을 늦게 확인하지 않도록, 위치 데이터와 화면 갱신에 드는 비용을 줄이는 것을 목표로 함. 이를 위해 **데이터 단순화, 연산 단순화, 데이터 분리**를 설계 방향으로 삼음.
-<p align="center">
-  <img src="./images/monitoring-layers.png"
-       alt="작업자·위험구역·센서 데이터가 서버를 거쳐 각각의 Leaflet 레이어에 반영되고 하나의 관제 화면에 표시되는 과정"
-       width="800">
-</p>
+
+<img width="800" height="400" alt="image" src="https://github.com/user-attachments/assets/9c243ee0-23b2-48e9-b8f6-6d6127015da4" />
+
+
 ## 전제조건
 
 - 공장 내부의 고정된 기준점을 원점 `(0, 0)`으로 설정하고, 작업자의 위치가 해당 원점을 기준으로 하는 절대좌표로 수신된다고 가정함.
