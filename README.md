@@ -9,7 +9,7 @@
 1. [프로젝트 개요](#프로젝트-개요)
 2. [기술 스택](#기술-스택)
 3. [시스템 아키텍처](#시스템-아키텍처)
-4. [설치 및 실행](#설치-및-실행)
+4. [실행 매뉴얼](#실행-매뉴얼)
 5. [디렉터리 구조](#디렉터리-구조)
 6. [데이터 흐름](#데이터-흐름)
 7. [주요 기능](#주요-기능)
@@ -36,7 +36,7 @@
 | 실시간 통신 | Django Channels 4.3.2 + Redis |
 | 비동기 처리 | Celery 5.6.2 + Celery Beat |
 | 프론트엔드 | Django Templates + Leaflet.js + Chart.js |
-| DB | PostgreSQL 15 (Docker) / SQLite (로컬 개발) |
+| DB | PostgreSQL 15 |
 | 모니터링 | Prometheus + Grafana + Alertmanager |
 | 배포 | Docker Compose / Kubernetes (Minikube) |
 
@@ -73,76 +73,6 @@ DRF 3.16.0          REST API 프레임워크
 
 ---
 
-## 설치 및 실행
-
-### 사전 요구사항
-
-- Docker + Docker Compose (권장)
-- 또는 Python 3.10+ + Redis 7.x (로컬 실행 시)
-
-### Docker Compose 실행 (권장)
-
-```bash
-# 저장소 클론
-git clone https://github.com/jucicoola/Industrial_safety_monitoring_platform.git
-cd Industrial_safety_monitoring_platform
-
-# 환경 변수 파일 작성 (로컬 데모용 기본값이 들어 있어 수정 없이 사용 가능)
-cp .env.example .env
-
-# Alertmanager 설정 파일 작성 (없으면 alertmanager 컨테이너 기동 실패)
-cp alertmanager/alertmanager.yml.example alertmanager/alertmanager.yml
-
-# 전체 스택 실행
-# (PostgreSQL, Redis, Django, FastAPI, Celery workers, Prometheus, Grafana, Alertmanager)
-docker compose up --build
-```
-
-| 서비스 | 주소 |
-|---|---|
-| Django (관제 화면) | http://localhost:8000 |
-| FastAPI (AI 엔진) | http://localhost:8001 |
-| Prometheus | http://localhost:9090 |
-| Grafana | http://localhost:3000 |
-| Alertmanager | http://localhost:9093 |
-
-### 로컬 직접 실행
-
-```bash
-# 가상환경 생성 및 의존성 설치
-python -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-
-# DB 마이그레이션
-python manage.py migrate
-
-# 초기 시드 데이터 생성 (필수 — 장비·층·계정 생성)
-python manage.py seed              # 전체 시드 (--flush: DB 초기화 후, --section: 부분 시드)
-```
-
-서버 5개를 **각각 별도 터미널**에서 실행합니다.
-
-```bash
-# 터미널 1 — Redis
-redis-server
-
-# 터미널 2 — Django (Daphne ASGI)
-python manage.py runserver
-
-# 터미널 3 — FastAPI (가짜 데이터 + AI 분석)
-uvicorn fastapi_app.main:app --host 0.0.0.0 --port 8001 --reload
-
-# 터미널 4 — Celery Worker (default + forecast + events 큐 통합 처리)
-celery -A config worker -Q celery,forecast,events --loglevel=info
-# Docker Compose에서는 큐별로 worker 3개 분리 실행 (celery / celery-forecast / celery-events)
-
-# 터미널 5 — Celery Beat (스케줄러)
-celery -A config beat --loglevel=info
-```
-
----
-
 ## 실행 매뉴얼
 
 빈 상태에서 `git clone`만 받은 사람이 처음부터 끝까지 따라 할 수 있는 실행 절차입니다.
@@ -158,6 +88,8 @@ celery -A config beat --loglevel=info
 ---
 
 ### 방법 A · Docker Compose
+
+**사전 요구사항:** Docker · Docker Compose
 
 #### ① 준비 — 받기 · 빌드 · 기동
 
@@ -196,6 +128,9 @@ curl.exe -X POST http://localhost:8001/story/restart      # (Windows PowerShell)
 |---|---|---|
 | 메인 관제 | http://localhost:8000 | `admin` / `admin1234!` (seed 계정) |
 | Grafana | http://localhost:3000 | `admin` / `admin` (Grafana 기본) |
+| FastAPI (AI 엔진) | http://localhost:8001 | — |
+| Prometheus | http://localhost:9090 | — |
+| Alertmanager | http://localhost:9093 | — |
 
 ---
 
@@ -253,6 +188,11 @@ curl.exe -X POST http://localhost:8001/story/restart        # 터미널 ② (Win
 |---|---|---|
 | 메인 관제 | http://icmp2.local | `admin` / `admin1234!` (seed 계정) |
 | Grafana | http://icmp2.local/grafana | `admin` / `admin` (Grafana 기본) |
+| FastAPI (AI 엔진) | http://localhost:8001 | — (② 터미널 ①의 port-forward 사용) |
+| Prometheus | http://localhost:9090 | — (`kubectl port-forward deploy/prometheus 9090:9090`) |
+| Alertmanager | http://localhost:9093 | — (`kubectl port-forward deploy/alertmanager 9093:9093`) |
+
+> FastAPI·Prometheus·Alertmanager는 Ingress에 노출되지 않아(ClusterIP) `port-forward`로 접속합니다.
 
 ---
 
