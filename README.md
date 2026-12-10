@@ -734,6 +734,13 @@ DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...     # 알람 이벤트 
 
 
 ## 기술문서
-[기술문서](./docs/기술문서.pdf)
+[기술문서 (PDF)](./docs/기술문서.pdf)
 
-- [Leaflet 기반 실시간 산업안전 관제 화면 설계](./docs/leaflet-monitoring-map-design.md)
+### 관제 화면 위치 표시 설계
+
+설계 과정 → 결과 순서로 읽으면 어떤 문제에서 출발해 어떤 고민을 거쳐 현재 구조에 이르렀는지 확인할 수 있습니다.
+
+1. **설계 과정** — [실내 위치 기반 안전 관제 시스템 — Grid 좌표계 설계](./docs/grid-coordinate-system-design.md)<br>
+   px 좌표계와 단일 클래스 구조의 문제를 정의하고, 아키텍처·상태 표현·전송 방식의 대안을 비교해 결정한 과정
+2. **설계 결과** — [Leaflet 기반 실시간 산업안전 관제 화면 설계](./docs/leaflet-monitoring-map-design.md)<br>
+   공용 좌표계, 정수 인덱스 단순화, 판정·표시 분리, 데이터 분리와 부분 갱신의 최종 설계와 근거 (구현 커밋 링크 포함)
