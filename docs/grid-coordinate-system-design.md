@@ -1,6 +1,8 @@
 # 실내 위치 기반 안전 관제 시스템 — Grid 좌표계 설계
 
-[← README로 돌아가기](../README.md) · **① 설계 과정** · 다음 문서: [② 설계 결과 — Leaflet 기반 실시간 산업안전 관제 화면 설계 →](./leaflet-monitoring-map-design.md)
+[← README로 돌아가기](../README.md)<br>
+· 현재 문서: **① 설계 과정**<br>
+· 다음 문서: [② 설계 결과 — Leaflet 기반 실시간 산업안전 관제 화면 설계](./leaflet-monitoring-map-design.md)
 
 > **초기 설계 기록 안내**
 >
@@ -273,8 +275,5 @@ facilities/
 
 ---
 
-_Floor Grid 시스템 설계 및 구현 보고서_
-
----
-
-다음 문서: [② 설계 결과 — Leaflet 기반 실시간 산업안전 관제 화면 설계 →](./leaflet-monitoring-map-design.md)
+다음 문서: [② 설계 결과 — Leaflet 기반 실시간 산업안전 관제 화면 설계](./leaflet-monitoring-map-design.md)<br>
+[← README로 돌아가기](../README.md)
